@@ -1,0 +1,23 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "8000:8000"
+
+    environment:
+      - MODEL_PATH=/app/best_deepfake_model_fixed.keras
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+      # environment:
+      # VITE_API_BASE_URL will be baked into build if passed as ARG, or we rely on default localhost
+      # Since Vite is build-time, we can't inject env vars at runtime easily without extra scripts.
+      # We will rely on the default in client.ts being http://localhost:8000/api which works for browser->backend access.

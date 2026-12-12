@@ -1,0 +1,3468 @@
+
+--- Cell 9 ---
+import tensorflow as tf
+import sys
+import platform
+import psutil
+
+print("================================================")
+print("      Check system configuration of PYTHON/GPU")
+print("================================================")
+
+# --- 1. Check version TensorFlow ---
+print(f"✅ Version TensorFlow: {tf.__version__}")
+if tf.config.list_physical_devices("GPU"):
+    print("✅ TensorFlow are regconized GPU.")
+else:
+    print("⚠️ Warning: TensorFlow does NOT recognize GPU. Training will be very slow.")
+
+# --- 2. Check available GPU devices ---
+gpus = tf.config.list_physical_devices("GPU")
+if gpus:
+    print(f"\n✨ TOTAL GPU DEVICES: {len(gpus)}")
+    try:
+        # Limit GPU memory usage to avoid crashes
+        for gpu in gpus:
+            tf.config.experimental.set_memory_growth(gpu, True)
+            print(f"   - GPU Name: {gpu.name}")
+    except RuntimeError as e:
+        print(f"❌ GPU memory configuration error: {e}")
+else:
+    print("   - No GPU found, running on CPU.")
+
+
+# --- 3. Check System Configuration (CPU/RAM) ---
+print("\n🖥️ SYSTEM INFORMATION:")
+print(f"   - Operating System: {platform.system()} {platform.release()}")
+print(f"   - Python Version: {sys.version}")
+print(f"   - Number of CPU Cores: {psutil.cpu_count(logical=False)} (Physical)")
+# --- 4. Check Memory (RAM) ---
+mem = psutil.virtual_memory()
+total_ram_gb = mem.total / (1024**3)
+available_ram_gb = mem.available / (1024**3)
+
+print(f"   - Total RAM: {total_ram_gb:.2f} GB")
+print(f"   - Available RAM: {available_ram_gb:.2f} GB")
+
+if available_ram_gb < 4.0 and gpus:
+    print(
+        "⚠️ Warning: Available RAM is low. Consider reducing BATCH_SIZE to avoid memory errors."
+    )
+
+print("================================================")
+
+--- Cell 11 ---
+import tensorflow as tf
+import gc
+
+print("🧹 Cleaning memory..")
+
+# 1. Clear Keras/TensorFlow session (Release old Graph)
+tf.keras.backend.clear_session()
+
+# 2. Force Python garbage collection
+# Run multiple times to ensure cleanup
+for i in range(5):
+    gc.collect()
+
+print("✅ Sent command to free RAM.")
+
+--- Cell 13 ---
+import os
+import shutil
+
+kaggle_dir = os.path.join(os.path.expanduser("~"), ".kaggle")
+os.makedirs(kaggle_dir, exist_ok=True)
+
+kaggle_json_path = os.path.join(kaggle_dir, "kaggle.json")
+
+if os.path.exists("kaggle.json"):
+    shutil.move("kaggle.json", kaggle_json_path)
+    os.chmod(
+        kaggle_json_path, 0o600
+    )  # Đặt quyền (hoạt động trên Linux/Mac, Windows bỏ qua)
+    print("Kaggle API credentials set up successfully.")
+else:
+    print("kaggle.json not found. Please upload it to the session storage.")
+
+--- Cell 14 ---
+# Lệnh này sẽ cài kaggle vào đúng môi trường 3.11
+!python -m pip install kaggle
+
+--- Cell 16 ---
+import cv2
+import os
+import torch
+import numpy as np
+from facenet_pytorch import MTCNN
+from tqdm import tqdm
+from PIL import Image
+
+# ================= CONFIGURATION =================
+BASE_VIDEO_DIR = "FF++"  # Base directory containing the dataset
+OUTPUT_DIR = "processed_dataset_mtcnn"  # Directory to save images after cropping
+
+# Input directory structure
+REAL_DIR = os.path.join(BASE_VIDEO_DIR, "real")
+FAKE_DIR = os.path.join(BASE_VIDEO_DIR, "fake")
+
+# Cropping settings
+FRAME_INTERVAL = 10  # Process every 10th frame (to avoid duplication and reduce load)
+IMAGE_SIZE = 224  # Output image size (e.g., 224x224 for EfficientNet/ResNet)
+MARGIN = 20  # Padding (add extra 20 pixels around the face)
+
+# ================= INITIALIZE MTCNN =================
+# Automatically select GPU if available, otherwise use CPU
+device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+print(f"🚀 Running on device: {device}")
+
+# Initialize MTCNN model
+# keep_all=False: Only take the one largest/clearest face in the frame (avoids bystanders)
+# select_largest=True: Prioritize the largest face
+mtcnn = MTCNN(
+    image_size=IMAGE_SIZE,
+    margin=MARGIN,
+    keep_all=False,
+    select_largest=True,
+    post_process=False,
+    device=device,
+)
+
+
+# ================= PROCESSING FUNCTION =================
+def process_videos_in_folder(input_dir, label_name):
+    """
+    Iterates through the folder, reads videos, crops faces, and saves to output.
+    input_dir: Path to folder containing videos (e.g., FF++/real)
+    label_name: Label name for file naming (e.g., 'real' or 'fake')
+    """
+
+    # Create corresponding output directory (e.g., processed_dataset_mtcnn/real)
+    save_dir = os.path.join(OUTPUT_DIR, label_name)
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Get list of videos
+    if not os.path.exists(input_dir):
+        print(f"⚠️ Directory not found: {input_dir}")
+        return
+
+    video_files = [
+        f
+        for f in os.listdir(input_dir)
+        if f.lower().endswith((".mp4", ".avi", ".mov", ".mkv"))
+    ]
+    print(f"📂 Processing {len(video_files)} videos in '{label_name}'...")
+
+    # Loop through each video (Use tqdm to show progress bar)
+    for video_file in tqdm(video_files, desc=f"Processing {label_name}"):
+        video_path = os.path.join(input_dir, video_file)
+        cap = cv2.VideoCapture(video_path)
+
+        frame_count = 0
+        video_name_no_ext = os.path.splitext(video_file)[
+            0
+        ]  # Video name without extension
+
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break  # End of video
+
+            frame_count += 1
+
+            # Process only 10th, 20th, 30th... frames (Save time)
+            if frame_count % FRAME_INTERVAL != 0:
+                continue
+
+            try:
+                # Convert from BGR (OpenCV) to RGB (PIL) because MTCNN expects RGB
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                frame_pil = Image.fromarray(frame_rgb)
+
+                # Create filename to save
+                # Example: real_video01_frame100.jpg
+                save_path = os.path.join(
+                    save_dir, f"{label_name}_{video_name_no_ext}_f{frame_count}.jpg"
+                )
+
+                # Crop and save image directly using MTCNN function
+                # This function automatically detects face, crops, resizes to 224x224, and saves to disk
+                mtcnn(frame_pil, save_path=save_path)
+
+            except Exception as e:
+                # Skip if no face detected or file error occurs
+                pass
+
+        cap.release()
+
+
+# ================= RUN PROGRAM =================
+if __name__ == "__main__":
+    print("🎬 STARTING AUTOMATIC FRAME EXTRACTION...")
+
+    # 1. Process REAL folder
+    process_videos_in_folder(REAL_DIR, "real")
+
+    # 2. Process FAKE folder
+    process_videos_in_folder(FAKE_DIR, "fake")
+
+    print(f"\n✅ Finished! Check images in directory: {OUTPUT_DIR}")
+
+--- Cell 18 ---
+import cv2
+import os
+from tqdm import tqdm
+
+# --- CONFIGURATION ---
+# 1. Directory containing original images (Cropped faces from the previous step)
+INPUT_ROOT_DIR = "processed_dataset_mtcnn"
+
+# 2. Directory to save NEW images after resizing
+OUTPUT_ROOT_DIR = "dataset_normalized_224"
+
+# 3. Target size (Should be 224x224 for EfficientNetB0)
+TARGET_SIZE = (224, 224)
+
+
+def resize_images_in_folder(input_subfolder, output_subfolder):
+    """
+    Reads images from a subdirectory, resizes them, and saves to a new folder.
+    """
+    # Full paths
+    src_path = os.path.join(INPUT_ROOT_DIR, input_subfolder)
+    dst_path = os.path.join(OUTPUT_ROOT_DIR, output_subfolder)
+
+    # Check if source directory exists
+    if not os.path.exists(src_path):
+        print(f"⚠️ Source directory not found: {src_path}")
+        return
+
+    # Create destination directory if it doesn't exist
+    os.makedirs(dst_path, exist_ok=True)
+
+    # Get list of images
+    images = [
+        f
+        for f in os.listdir(src_path)
+        if f.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))
+    ]
+    print(f"🔄 Processing {len(images)} images in folder '{input_subfolder}'...")
+
+    # Iterate and resize
+    count = 0
+    for img_name in tqdm(images, desc=f"Resizing {input_subfolder}"):
+        try:
+            # 1. Read image
+            img_path = os.path.join(src_path, img_name)
+            img = cv2.imread(img_path)
+
+            if img is None:
+                continue
+
+            # 2. Resize
+            # cv2.INTER_AREA is best for shrinking images (resampling)
+            img_resized = cv2.resize(img, TARGET_SIZE, interpolation=cv2.INTER_AREA)
+
+            # 3. Save image
+            save_path = os.path.join(dst_path, img_name)
+            cv2.imwrite(save_path, img_resized)
+            count += 1
+        except Exception as e:
+            print(f"❌ Error processing file {img_name}: {e}")
+
+    print(f"✅ Finished resizing {count} images. Saved to: {dst_path}\n")
+
+
+# --- RUN PROGRAM ---
+if __name__ == "__main__":
+    print(f"🚀 STARTING SIZE SYNCHRONIZATION TO {TARGET_SIZE}...\n")
+
+    # Resize Real folder
+    resize_images_in_folder("real", "real")
+
+    # Resize Fake folder
+    resize_images_in_folder("fake", "fake")
+
+    print("🎉 ALL DONE!")
+
+--- Cell 21 ---
+import cv2
+import os
+import numpy as np
+from tqdm import tqdm
+import random
+
+# ================= CONFIGURATION =================
+# Source from original resized Fake images
+INPUT_DIR = "dataset_normalized_224/fake"
+# Save to 'augmented_data' folder (to trick the previous pipeline into thinking data exists)
+OUTPUT_DIR = "dataset_normalized_224/augmented_data"
+TARGET_COUNT = 2000  # Number of additional images to generate
+
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+# ================= IMAGE AUGMENTATION FUNCTION =================
+def augment_image(image):
+    """
+    This function applies random transformations to create a new image
+    from an existing one while preserving sharpness.
+    """
+    rows, cols, _ = image.shape
+
+    # 1. Horizontal Flip - 50% probability
+    if random.random() > 0.5:
+        image = cv2.flip(image, 1)
+
+    # 2. Slight Rotation - From -15 to +15 degrees
+    angle = random.uniform(-15, 15)
+    M = cv2.getRotationMatrix2D((cols / 2, rows / 2), angle, 1)
+    image = cv2.warpAffine(image, M, (cols, rows), borderMode=cv2.BORDER_REFLECT)
+
+    # 3. Brightness Adjustment
+    brightness = random.uniform(0.8, 1.2)  # Darker or brighter by 20%
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * brightness, 0, 255)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+    # 4. Slight Zoom (Crop and Resize)
+    zoom = random.uniform(0.85, 1.0)  # Max zoom in 15%
+    if zoom < 1.0:
+        crop_h = int(rows * zoom)
+        crop_w = int(cols * zoom)
+        start_y = (rows - crop_h) // 2
+        start_x = (cols - crop_w) // 2
+        image = image[start_y : start_y + crop_h, start_x : start_x + crop_w]
+        image = cv2.resize(image, (cols, rows))  # Resize back to 224x224
+
+    return image
+
+
+# ================= RUN PROGRAM =================
+if __name__ == "__main__":
+    # 1. Get list of original images
+    print("⏳ Loading list of original images...")
+    image_files = [
+        f for f in os.listdir(INPUT_DIR) if f.endswith((".jpg", ".jpeg", ".png"))
+    ]
+
+    if len(image_files) == 0:
+        print("❌ Error: No images found in original Fake directory!")
+        exit()
+
+    print(
+        f"✅ Found {len(image_files)} original images. Starting generation of {TARGET_COUNT} new images..."
+    )
+
+    # 2. Image Generation Loop
+    count = 0
+    pbar = tqdm(total=TARGET_COUNT)
+
+    while count < TARGET_COUNT:
+        # Randomly select 1 original image
+        random_file = random.choice(image_files)
+        img_path = os.path.join(INPUT_DIR, random_file)
+
+        img = cv2.imread(img_path)
+        if img is None:
+            continue
+
+        # Augment image
+        aug_img = augment_image(img)
+
+        # Save image
+        save_name = f"aug_fake_{count:04d}.jpg"
+        save_path = os.path.join(OUTPUT_DIR, save_name)
+        cv2.imwrite(save_path, aug_img)
+
+        count += 1
+        pbar.update(1)
+
+    pbar.close()
+    print(f"\n🎉 COMPLETED! {count} high-quality images generated in: {OUTPUT_DIR}")
+    print(
+        "👉 NEXT STEP: Run 'preprocess_all_data.py' (Data Merge) again, then Retrain!"
+    )
+
+--- Cell 23 ---
+import os
+import cv2
+
+# --- Organization folder ---
+# Base directory containing video data (REAL and FAKE)
+BASE_VIDEO_DIR = "FF++"
+
+# Directories containing REAL and FAKE videos
+REAL_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "real")
+FAKE_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "fake")
+
+# Output directory to save extracted frames
+OUTPUT_DIR = "output"
+REAL_FRAME_OUTPUT_DIR = os.path.join(OUTPUT_DIR, "real_frames")
+FAKE_FRAME_OUTPUT_DIR = os.path.join(OUTPUT_DIR, "fake_frames")
+
+# Frame extraction rate (e.g., 10 means extract 1 frame every 10 frames)
+FRAME_SKIP_RATE = 10
+# If you want to extract ALL frames, set FRAME_SKIP_RATE = 1
+
+
+# --- Frame extraction function ---
+def extract_frames_from_video(video_path, output_dir, video_name, skip_rate):
+    """
+    Extract frames from a video and save them to the output directory.
+    """
+    if not os.path.exists(video_path):
+        print(f"⚠️ Warning: Video not found at path: {video_path}")
+        return
+
+    # Open video
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        print(f"❌ Error: Cannot open video: {video_path}")
+        return
+
+    frame_count = 0
+    saved_frame_count = 0
+
+    # Start reading frames
+    while True:
+        # Read a frame
+        ret, frame = cap.read()
+
+        # If no more frames can be read (video ended), exit
+        if not ret:
+            break
+
+        # Only save the frame if it satisfies the skip rate
+        if frame_count % skip_rate == 0:
+            # Create filename for the frame: <video_name>_frame<frame_count>.jpg
+            frame_filename = (
+                f"{os.path.splitext(video_name)[0]}_frame{frame_count:06d}.jpg"
+            )
+            save_path = os.path.join(output_dir, frame_filename)
+
+            # Lưu khung hình
+            cv2.imwrite(save_path, frame)
+            saved_frame_count += 1
+
+        frame_count += 1
+
+    # Release the VideoCapture object
+    cap.release()
+    print(f"✅ Completed: {video_name}. Extracted {saved_frame_count} frames.")
+
+
+# --- Main function to process directories ---
+def process_videos_in_directory(video_dir, frame_output_dir, label):
+    """
+    Iterate through all files in the directory, identify videos, and call the extraction function.
+    """
+    print(f"\n--- Starting to process directory {label} ({video_dir}) ---")
+
+    # 1. Create output directory if it doesn't exist
+    os.makedirs(frame_output_dir, exist_ok=True)
+    print(f"📁 Output directory is set up: {frame_output_dir}")
+    # 2. Get list of all files in the directory
+    try:
+        video_files = os.listdir(video_dir)
+    except FileNotFoundError:
+        print(
+            f"❌ Error: The source video directory {video_dir} does not exist. Please check the path."
+        )
+        return
+
+    # 3. Iterate through each file
+    for video_name in video_files:
+        # Only process files with .mp4, .avi, .mov extensions (can add more formats if needed)
+        if video_name.lower().endswith((".mp4", ".avi", ".mov")):
+            video_path = os.path.join(video_dir, video_name)
+            print(f"⏳ Processing video: {video_name}")
+
+            # Call extraction function
+            extract_frames_from_video(
+                video_path, frame_output_dir, video_name, FRAME_SKIP_RATE
+            )
+        else:
+            print(f"ℹ️ Skipping non-video file: {video_name}")
+
+    print(f"--- Finished processing directory {label} ---")
+
+
+# --- Main Program Execution ---
+if __name__ == "__main__":
+    print("--- VIDEO FRAME EXTRACTION PROGRAM STARTED ---")
+    print(
+        f"Extraction parameters: Skipping {FRAME_SKIP_RATE - 1} frames between each saved frame."
+    )
+
+    # Process REAL videos
+    process_videos_in_directory(REAL_VIDEO_DIR, REAL_FRAME_OUTPUT_DIR, "REAL")
+
+    # Handling video FAKE
+    process_videos_in_directory(FAKE_VIDEO_DIR, FAKE_FRAME_OUTPUT_DIR, "FAKE")
+
+    print("\n🎉 VIDEO FRAME EXTRACTION PROGRAM COMPLETED! 🎉")
+    print(f"Check results in directory: {OUTPUT_DIR}")
+
+--- Cell 25 ---
+import os
+import cv2
+
+# --- Directory Configuration ---
+# Base directory containing video data (REAL and FAKE)
+BASE_VIDEO_DIR = "FF++"
+
+# Directories containing REAL and FAKE videos
+REAL_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "real")
+FAKE_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "fake")
+
+# Video formats to process
+VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".webm")
+
+
+# --- Frame Counting Function ---
+def count_frames_in_video(video_path):
+    """
+    Use OpenCV to open the video and get the total number of frames (cv2.CAP_PROP_FRAME_COUNT).
+    """
+    if not os.path.exists(video_path):
+        return None, "File not found"
+
+    # Open video
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return None, "Could not open video"
+
+    # Get total number of frames using CAP_PROP_FRAME_COUNT property
+    # This value is a float, convert it to an integer
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    # Release the VideoCapture object
+    cap.release()
+
+    return frame_count, None
+
+
+# --- Main Function to Process Directory and Print Report ---
+def process_and_report(video_dir, label):
+    """
+    Iterate through all files in the directory, count frames, and print the results.
+    """
+    print(f"\n--- FRAME COUNTING for directory {label} ({video_dir}) ---")
+
+    # List to store statistics
+    stats = []
+
+    try:
+        # Get list of all files in the directory
+        video_files = os.listdir(video_dir)
+    except FileNotFoundError:
+        print(
+            f"❌ Error: The source video directory {video_dir} does not exist. Please check the path."
+        )
+        return
+
+    total_videos = 0
+
+    # 1. Iterate through each file
+    for video_name in video_files:
+        # Only process video files
+        if video_name.lower().endswith(VIDEO_EXTENSIONS):
+            video_path = os.path.join(video_dir, video_name)
+            total_videos += 1
+
+            # Call frame counting function
+            frame_count, error = count_frames_in_video(video_path)
+
+            if error:
+                # Record error if any
+                stats.append((video_name, "ERROR", error))
+            else:
+                # Record successful result
+                stats.append((video_name, frame_count, "OK"))
+
+    # 2. Print report
+    print(f"\n📊 Total {total_videos} videos found.")
+    print("-" * 50)
+    print(f"{'Name Video':<30} | {'Number of Frames':<15} | {'Status':<10}")
+    print("-" * 50)
+
+    total_frames = 0
+
+    for name, count, status in stats:
+        if status == "OK":
+            print(f"{name:<30} | {count:<15,} | {status:<10}")
+            total_frames += count
+        else:
+            print(
+                f"{name:<30} | {'N/A':<15} | {status} ({count})"
+            )  # count here is error notification
+
+    print("-" * 50)
+    print(f"{'TOTAL FRAMES (OK Videos)':<30} | {total_frames:<15,} |")
+    print("--------------------------------------------------")
+
+
+# --- Main Program Execution ---
+if __name__ == "__main__":
+    print("--- VIDEO FRAME COUNTING PROGRAM STARTED ---")
+
+    # Process REAL videos
+    process_and_report(REAL_VIDEO_DIR, "REAL")
+
+    # Process FAKE videos
+    process_and_report(FAKE_VIDEO_DIR, "FAKE")
+
+    print("\n🎉 VIDEO FRAME COUNTING PROGRAM COMPLETED! 🎉")
+
+--- Cell 27 ---
+import os
+import numpy as np
+import cv2
+from tqdm import tqdm
+from sklearn.model_selection import train_test_split
+
+# --- PATH CONFIGURATION ---
+BASE_DIR = "dataset_normalized_224"
+REAL_DIR = os.path.join(BASE_DIR, "real")
+FAKE_DIR = os.path.join(BASE_DIR, "fake")
+GAN_DIR = os.path.join(BASE_DIR, "augmented_data")
+
+# Directory to save .npy files
+OUTPUT_DIR = "preprocessed_output"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+IMG_SIZE = 224
+
+
+def load_images_from_folder(folder_path, label):
+    images = []
+    labels = []
+
+    if not os.path.exists(folder_path):
+        print(f"⚠️ Warning: Directory not found {folder_path}")
+        return [], []
+
+    file_list = [
+        f for f in os.listdir(folder_path) if f.endswith((".jpg", ".jpeg", ".png"))
+    ]
+    print(f"📂 Loading {len(file_list)} images from: {folder_path}...")
+
+    for filename in tqdm(file_list):
+        img_path = os.path.join(folder_path, filename)
+        try:
+            # Read image
+            img = cv2.imread(img_path)
+            if img is not None:
+                # Resize to ensure consistency (even if resized before)
+                img = cv2.resize(img, (IMG_SIZE, IMG_SIZE))
+
+                # Convert BGR -> RGB (Critical for AI models)
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+                # Decision: Save image PATHS instead of actual image data to avoid RAM overflow.
+                # Loading all images into RAM at once causes Memory Errors.
+                # Saving paths allows us to load them dynamically during training.
+                images.append(img_path)
+                labels.append(label)
+        except Exception as e:
+            pass
+
+    return images, labels
+
+
+# --- 1. LOAD DATA ---
+print("🚀 STARTING DATA AGGREGATION...")
+
+# Load Real (Label 0)
+real_paths, real_labels = load_images_from_folder(REAL_DIR, label=0)
+
+# Load Original Fake (Label 1)
+fake_paths, fake_labels = load_images_from_folder(FAKE_DIR, label=1)
+
+# Load GAN Fake (Label 1)
+gan_paths, gan_labels = load_images_from_folder(GAN_DIR, label=1)
+
+# --- 2. MERGE DATA ---
+X_all = np.array(real_paths + fake_paths + gan_paths)
+y_all = np.array(real_labels + fake_labels + gan_labels)
+
+print(f"\n📊 DATA STATISTICS:")
+print(f"   - Real: {len(real_paths)}")
+print(f"   - Fake (Original): {len(fake_paths)}")
+print(f"   - Fake (GAN): {len(gan_paths)}")
+print(f"   => TOTAL: {len(X_all)} images")
+
+# --- 3. SPLIT TRAIN / VAL (80% Train - 20% Val) ---
+print("\n✂️ Splitting data into Train/Val...")
+X_train, X_val, y_train, y_val = train_test_split(
+    X_all, y_all, test_size=0.2, random_state=42, stratify=y_all
+)
+
+# --- 4. SAVE .NPY FILES ---
+print("💾 Saving file lists to 'preprocessed_output' folder...")
+
+np.save(os.path.join(OUTPUT_DIR, "train_paths.npy"), X_train)
+np.save(os.path.join(OUTPUT_DIR, "train_labels.npy"), y_train)
+np.save(os.path.join(OUTPUT_DIR, "val_paths.npy"), X_val)
+np.save(os.path.join(OUTPUT_DIR, "val_labels.npy"), y_val)
+
+print("✅ COMPLETED! Ready to train EfficientNet.")
+
+--- Cell 29 ---
+import os
+import cv2
+import numpy as np
+
+# --- Directory Configuration ---
+# Root directory containing extracted frames from the previous step
+INPUT_FRAMES_DIR = "output"
+REAL_FRAME_INPUT_DIR = os.path.join(INPUT_FRAMES_DIR, "real_frames")
+FAKE_FRAME_INPUT_DIR = os.path.join(INPUT_FRAMES_DIR, "fake_frames")
+
+# Output directory to save PREPROCESSED frames
+PREPROCESSED_OUTPUT_DIR = "preprocessed_output"
+REAL_FRAME_OUTPUT_DIR = os.path.join(PREPROCESSED_OUTPUT_DIR, "real_processed")
+FAKE_FRAME_OUTPUT_DIR = os.path.join(PREPROCESSED_OUTPUT_DIR, "fake_processed")
+
+# Preprocessing Parameters
+TARGET_SIZE = (
+    128,
+    128,
+)  # Target size for all frames (e.g., input size for ResNet)
+
+# Mean and Standard Deviation Values (Normalization)
+# Using standard ImageNet values (common when using Transfer Learning)
+# If you train from scratch, you should calculate these values from your own dataset.
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406])
+IMAGENET_STD = np.array([0.229, 0.224, 0.225])
+
+
+# --- Frame Preprocessing Function ---
+def preprocess_frame(image_path, target_size, mean_vals, std_vals):
+    """
+    Load frame, resize, and normalize.
+    """
+    # 1. Load image (read image using OpenCV)
+    image = cv2.imread(image_path)
+
+    if image is None:
+        print(f"⚠️ Error: Cannot load image: {image_path}")
+        return None
+
+    # 2. Resize --> Change to Lanzcos
+    # cv2.INTER_AREA is often used for shrinking to avoid aliasing
+    resized_image = cv2.resize(image, target_size, interpolation=cv2.INTER_AREA)
+
+    # 3. Normalize Pixel Values
+
+    # Convert from BGR (OpenCV default) to RGB
+    image_rgb = cv2.cvtColor(resized_image, cv2.COLOR_BGR2RGB)
+
+    # Convert from uint8 (0-255) to float32 (0.0-1.0)
+    image_float = image_rgb.astype(np.float32) / 255.0
+
+    # Apply normalization (Z-score normalization)
+    normalized_image = (image_float - mean_vals) / std_vals
+
+    # Important: Return the preprocessed image as a NumPy array
+    return normalized_image
+
+
+# --- Main Function to Process Directory ---
+def process_frames_in_directory(input_dir, output_dir, label):
+    """
+    Iterate through frames, preprocess, and save results.
+    """
+    print(f"\n--- Starting to preprocess directory {label} ({input_dir}) ---")
+
+    # 1. Create output directory if it doesn't exist
+    os.makedirs(output_dir, exist_ok=True)
+    print(f"📁 Output directory is set up: {output_dir}")
+    # 2. Get list of frames
+    try:
+        frame_files = os.listdir(input_dir)
+    except FileNotFoundError:
+        print(
+            f"❌ Error: The source frames directory {input_dir} does not exist. Please check the path."
+        )
+        return
+
+    processed_count = 0
+
+    # 3. Iterate through each frame
+    for frame_filename in frame_files:
+        if frame_filename.lower().endswith((".jpg", ".png", ".jpeg")):
+            input_path = os.path.join(input_dir, frame_filename)
+
+            # Perform preprocessing
+            processed_frame = preprocess_frame(
+                input_path, TARGET_SIZE, IMAGENET_MEAN, IMAGENET_STD
+            )
+
+            if processed_frame is not None:
+                # IMPORTANT NOTE ABOUT STORAGE:
+                # Normalized frames cannot be saved directly as standard JPG/PNG images.
+                # They are usually saved as NumPy arrays (.npy) to preserve the float32 values.
+
+                # Create output filename (.npy)
+                output_filename = os.path.splitext(frame_filename)[0] + ".npy"
+                output_path = os.path.join(output_dir, output_filename)
+
+                # Save NumPy array
+                np.save(output_path, processed_frame)
+                processed_count += 1
+
+                if processed_count % 1000 == 0:
+                    print(
+                        f"  Processed {processed_count} frames in directory {label}..."
+                    )
+
+    print(
+        f"✅ Completed: Preprocessed and saved {processed_count} frames to directory {output_dir}"
+    )
+    print(f"--- Finished preprocessing directory {label} ---")
+
+
+# --- Main Program Execution ---
+if __name__ == "__main__":
+    print("--- FRAME PREPROCESSING PROGRAM STARTED ---")
+    print(f"Target size: {TARGET_SIZE[0]}x{TARGET_SIZE[1]} pixels.")
+
+    # Process REAL frames
+    process_frames_in_directory(REAL_FRAME_INPUT_DIR, REAL_FRAME_OUTPUT_DIR, "REAL")
+
+    # Process FAKE frames
+    process_frames_in_directory(FAKE_FRAME_INPUT_DIR, FAKE_FRAME_OUTPUT_DIR, "FAKE")
+
+    print("\n🎉 PREPROCESSING COMPLETED! Data is ready for dataset splitting. 🎉")
+
+--- Cell 32 ---
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import os
+
+# --- CONFIGURATION ---
+PREPROCESSED_OUTPUT_DIR = "preprocessed_output"
+
+# 1. Reload split label files
+try:
+    print(f"⏳ Loading data from {PREPROCESSED_OUTPUT_DIR}...")
+    y_train = np.load(
+        os.path.join(PREPROCESSED_OUTPUT_DIR, "train_labels.npy"), allow_pickle=True
+    )
+    y_val = np.load(
+        os.path.join(PREPROCESSED_OUTPUT_DIR, "val_labels.npy"), allow_pickle=True
+    )
+
+    # SỬA LỖI Ở ĐÂY:
+    # Vì chúng ta chỉ chia Train/Val nên y_test sẽ là mảng rỗng
+    y_test = np.array([])
+
+    print("✅ Successfully loaded label files!")
+
+except Exception as e:
+    print(f"❌ Error loading label files: {e}. Using simulated data for chart testing.")
+    # Use simulated data if files are not found
+    SIMULATED_COUNT = 13312
+    y_train = np.concatenate([np.zeros(SIMULATED_COUNT), np.ones(SIMULATED_COUNT)])
+    y_val = np.array([])
+    y_test = np.array([])
+
+
+# 2. Concatenate all labels
+all_labels = np.concatenate([y_train, y_val, y_test])
+
+# 3. Count the number of images
+# Label 0.0 is REAL, Label 1.0 is FAKE
+label_counts = pd.Series(all_labels).value_counts().sort_index()
+
+# Create DataFrame for the chart
+counts = {
+    "REAL (True)": label_counts.get(0.0, 0),
+    "FAKE (False)": label_counts.get(1.0, 0),
+}
+data = pd.Series(counts)
+
+# 4. Plot the chart
+plt.figure(figsize=(8, 6))
+bars = plt.bar(data.index, data.values, color=["#1f77b4", "#ff7f0e"])
+
+# Add count values on top of each bar
+for bar in bars:
+    yval = bar.get_height()
+    plt.text(
+        bar.get_x() + bar.get_width() / 2,
+        yval + (yval * 0.02),
+        f"{int(yval):,}",
+        ha="center",
+        va="bottom",
+        fontsize=12,
+        fontweight="bold",
+    )
+
+plt.title("Statistics of Total Frames (Real vs Fake)", fontsize=14)
+plt.xlabel("Image Type", fontsize=12)
+plt.ylabel("Number of frames", fontsize=12)
+plt.ylim(0, max(data.values) * 1.15)  # Increase y-limit
+plt.grid(axis="y", linestyle="--", alpha=0.7)
+plt.xticks(rotation=0)
+plt.tight_layout()
+
+# Save the chart
+plt.savefig("deepfake_label_statistics_final.png")
+plt.show()
+
+print("\n✅ Completed creating label statistics chart.")
+print(f"Total REAL frames: {counts['REAL (True)']:,}")
+print(f"Total FAKE frames: {counts['FAKE (False)']:,}")
+
+--- Cell 34 ---
+import os
+import numpy as np
+import cv2
+from tqdm import tqdm
+from sklearn.model_selection import train_test_split
+
+# --- PATH CONFIGURATION ---
+BASE_DIR = "dataset_normalized_224"
+REAL_DIR = os.path.join(BASE_DIR, "real")
+FAKE_DIR = os.path.join(BASE_DIR, "fake")
+# Folder containing high-quality Augmented images (formerly named gan_generated)
+AUGMENTED_FAKE_DIR = os.path.join(BASE_DIR, "augmented_data")
+
+# Directory to save .npy files
+OUTPUT_DIR = "preprocessed_output"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+def load_images_from_folder(folder_path, label):
+    images = []
+    labels = []
+
+    if not os.path.exists(folder_path):
+        print(f"⚠️ Warning: Directory not found {folder_path}")
+        return [], []
+
+    file_list = [
+        f for f in os.listdir(folder_path) if f.endswith((".jpg", ".jpeg", ".png"))
+    ]
+    print(f"📂 Loading {len(file_list)} images from: {folder_path}...")
+
+    for filename in tqdm(file_list):
+        img_path = os.path.join(folder_path, filename)
+        # Save file path (String) to save RAM
+        images.append(img_path)
+        labels.append(label)
+
+    return images, labels
+
+
+# --- 1. LOAD DATA ---
+print("🚀 STARTING DATA AGGREGATION...")
+
+# Load Real (Label 0)
+real_paths, real_labels = load_images_from_folder(REAL_DIR, label=0)
+
+# Load Original Fake (Label 1)
+fake_paths, fake_labels = load_images_from_folder(FAKE_DIR, label=1)
+
+# Load Augmented Fake (Label 1)
+aug_paths, aug_labels = load_images_from_folder(AUGMENTED_FAKE_DIR, label=1)
+
+# --- 2. MERGE DATA ---
+X_all = np.array(real_paths + fake_paths + aug_paths)
+y_all = np.array(real_labels + fake_labels + aug_labels)
+
+print(f"\n📊 DATA STATISTICS:")
+print(f"   - Real: {len(real_paths)}")
+print(f"   - Fake (Original): {len(fake_paths)}")
+print(f"   - Fake (Augmented): {len(aug_paths)}")
+print(f"   => TOTAL: {len(X_all)} images")
+
+# --- 3. SPLIT DATA (TRAIN 80% - VAL 10% - TEST 10%) ---
+print("\n✂️ Splitting data with ratio 80/10/10...")
+
+# Step 1: Split 20% into a temporary set (Temp)
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X_all, y_all, test_size=0.2, random_state=42, stratify=y_all
+)
+
+# Step 2: Split the Temp set (each part is 10% of total) into Val and Test
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.5, random_state=42, stratify=y_temp
+)
+
+print(f"   ✅ Train set: {len(X_train)} images")
+print(f"   ✅ Val set:   {len(X_val)} images")
+print(f"   ✅ Test set:  {len(X_test)} images")
+
+# --- 4. SAVE .NPY FILES ---
+print("\n💾 Saving files to 'preprocessed_output' folder...")
+
+np.save(os.path.join(OUTPUT_DIR, "train_paths.npy"), X_train)
+np.save(os.path.join(OUTPUT_DIR, "train_labels.npy"), y_train)
+
+np.save(os.path.join(OUTPUT_DIR, "val_paths.npy"), X_val)
+np.save(os.path.join(OUTPUT_DIR, "val_labels.npy"), y_val)
+
+np.save(os.path.join(OUTPUT_DIR, "test_paths.npy"), X_test)
+np.save(os.path.join(OUTPUT_DIR, "test_labels.npy"), y_test)
+
+print("🎉 COMPLETED!")
+
+--- Cell 36 ---
+import tensorflow as tf
+from tensorflow.keras import layers, models, applications
+
+
+def build_efficientnet_b0_architecture():
+    print("🏗️ Building EfficientNet B0 architecture...")
+    tf.keras.backend.clear_session()
+
+    # ---------------------------------------------------------
+    # 1. INPUT LAYER
+    # ---------------------------------------------------------
+    # Input accepts values 0-255 (Raw pixel)
+    inputs = layers.Input(shape=(224, 224, 3))
+
+    # ---------------------------------------------------------
+    # 2. BASE MODEL (FEATURE EXTRACTOR)
+    # ---------------------------------------------------------
+    # Initialize empty shell (weights=None) to avoid Shape errors
+    base_model = applications.EfficientNetB0(
+        include_top=False,  # Exclude original classification layer (1000 ImageNet classes)
+        weights=None,  # Important: Do not auto-load weights
+        input_tensor=inputs,
+        input_shape=(224, 224, 3),
+    )
+
+    # Manual weight loading (Transfer Learning)
+    print("📥 Loading ImageNet weights...")
+    weights_url = (
+        "https://storage.googleapis.com/keras-applications/efficientnetb0_notop.h5"
+    )
+    weights_path = tf.keras.utils.get_file(
+        "efficientnetb0_notop.h5", weights_url, cache_subdir="models"
+    )
+    base_model.load_weights(weights_path)
+
+    # Freeze layers to retain learned knowledge (ImageNet features)
+    # Unfreeze only the last 50 layers for Fine-tuning
+    base_model.trainable = True
+    for layer in base_model.layers[:-50]:
+        layer.trainable = False
+
+    # ---------------------------------------------------------
+    # 3. CLASSIFICATION HEAD (OUTPUT)
+    # ---------------------------------------------------------
+    x = base_model.output
+
+    # Compress 7x7x1280 spatial dimensions into a 1x1280 vector
+    x = layers.GlobalAveragePooling2D(name="avg_pool")(x)
+
+    # Batch Normalization helps stabilize the training process
+    x = layers.BatchNormalization()(x)
+
+    # Dropout 0.5 to prevent Overfitting
+    x = layers.Dropout(0.5, name="top_dropout")(x)
+
+    # Hidden Dense layer helps the model learn more complex combinations
+    x = layers.Dense(512, activation="relu", name="hidden_dense")(x)
+    x = layers.Dropout(0.4)(x)
+
+    # Final layer: 1 neuron with Sigmoid (0 -> Real, 1 -> Fake)
+    outputs = layers.Dense(1, activation="sigmoid", name="pred_output")(x)
+
+    # Connect Input and Output
+    model = models.Model(inputs=inputs, outputs=outputs, name="EfficientNetB0_Deepfake")
+
+    return model
+
+
+# Call function to create the model
+model = build_efficientnet_b0_architecture()
+
+# View architecture summary (Parameter count)
+model.summary()
+
+--- Cell 38 ---
+import tensorflow as tf
+from tensorflow.keras import layers, models, applications, optimizers
+import numpy as np
+import os
+import matplotlib.pyplot as plt
+import cv2
+import gc
+
+# ================= CONFIGURATION =================
+DATA_DIR = "preprocessed_output"
+IMG_SHAPE = (224, 224, 3)
+BATCH_SIZE = 8  # Keep low to be RAM safe
+EPOCHS = 20
+
+print(f"🚀 RETRAINING CAMPAIGN: EFFICIENTNET B0 (INPUT 0-255)")
+
+
+# ================= 1. LOAD DATA =================
+def load_data():
+    try:
+        print("⏳ Loading data paths...")
+        X_train = np.load(os.path.join(DATA_DIR, "train_paths.npy"), allow_pickle=True)
+        y_train = np.load(os.path.join(DATA_DIR, "train_labels.npy"), allow_pickle=True)
+        X_val = np.load(os.path.join(DATA_DIR, "val_paths.npy"), allow_pickle=True)
+        y_val = np.load(os.path.join(DATA_DIR, "val_labels.npy"), allow_pickle=True)
+        return (X_train, y_train), (X_val, y_val)
+    except Exception as e:
+        print(f"❌ Error loading data: {e}")
+        exit()
+
+
+(X_train, y_train), (X_val, y_val) = load_data()
+
+
+# --- MOST IMPORTANT FIX HERE ---
+# Only Resize and Color Conversion. DO NOT divide by 255, DO NOT subtract Mean/Std.
+def process_path(file_path, label):
+    def _load_numpy_image(path):
+        path = path.decode("utf-8") if isinstance(path, bytes) else path
+        try:
+            # 1. Read image
+            img = cv2.imread(path)
+            if img is None:
+                return np.zeros((224, 224, 3), dtype=np.float32)
+
+            # 2. Standard Resize 224x224
+            img = cv2.resize(img, (224, 224))
+
+            # 3. Convert to RGB
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+            # 4. Keep values 0-255, just cast to float for Model calculation
+            # EfficientNet expects raw inputs [0-255] and handles normalization internally
+            img = img.astype(np.float32)
+
+            return img
+        except:
+            return np.zeros((224, 224, 3), dtype=np.float32)
+
+    image = tf.numpy_function(_load_numpy_image, [file_path], tf.float32)
+    image.set_shape((224, 224, 3))
+    return image, label
+
+
+# Augmentation (Kept as is)
+data_augmentation = tf.keras.Sequential(
+    [
+        layers.RandomFlip("horizontal"),
+        layers.RandomRotation(0.1),
+        layers.RandomZoom(0.1),
+        layers.RandomContrast(0.1),
+    ]
+)
+
+
+def create_dataset(paths, labels, is_training=False):
+    dataset = tf.data.Dataset.from_tensor_slices((paths, labels))
+    if is_training:
+        dataset = dataset.shuffle(len(paths))
+        dataset = dataset.map(process_path, num_parallel_calls=tf.data.AUTOTUNE)
+        dataset = dataset.map(
+            lambda x, y: (data_augmentation(x, training=True), y),
+            num_parallel_calls=tf.data.AUTOTUNE,
+        )
+    else:
+        dataset = dataset.map(process_path, num_parallel_calls=tf.data.AUTOTUNE)
+
+    dataset = dataset.batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+    return dataset
+
+
+print("⏳ Creating TensorFlow Datasets...")
+train_dataset = create_dataset(X_train, y_train, is_training=True)
+val_dataset = create_dataset(X_val, y_val, is_training=False)
+
+
+# ================= 2. BUILD MODEL (MANUAL WEIGHTS - NO ERROR) =================
+def build_model_fixed():
+    print("🏗️ Initializing EfficientNetB0 (Input 0-255)...")
+    tf.keras.backend.clear_session()
+
+    # Create model shell (It already has internal Rescaling 1/255 layer)
+    base_model = applications.EfficientNetB0(
+        include_top=False, weights=None, input_shape=(224, 224, 3)
+    )
+
+    # Load weights manually (to avoid Shape mismatch error)
+    print("📥 Loading weights...")
+    weights_url = (
+        "https://storage.googleapis.com/keras-applications/efficientnetb0_notop.h5"
+    )
+    weights_path = tf.keras.utils.get_file(
+        "efficientnetb0_notop.h5", weights_url, cache_subdir="models"
+    )
+    base_model.load_weights(weights_path)
+
+    # Unfreeze training
+    base_model.trainable = True
+    # Freeze early layers, only train the last 50 layers
+    for layer in base_model.layers[:-50]:
+        layer.trainable = False
+
+    x = base_model.output
+    x = layers.GlobalAveragePooling2D()(x)
+    x = layers.BatchNormalization()(x)
+    x = layers.Dropout(0.5)(x)
+    x = layers.Dense(512, activation="relu")(x)
+    x = layers.Dropout(0.4)(x)
+    outputs = layers.Dense(1, activation="sigmoid")(x)
+
+    model = models.Model(
+        inputs=base_model.input, outputs=outputs, name="Deepfake_EfficientNet_FixRaw"
+    )
+    return model
+
+
+model = build_model_fixed()
+
+# ================= 3. TRAINING =================
+lr_schedule = tf.keras.optimizers.schedules.CosineDecay(
+    initial_learning_rate=1e-4,
+    decay_steps=EPOCHS * (len(X_train) // BATCH_SIZE),
+    alpha=0.01,
+)
+
+model.compile(
+    optimizer=optimizers.Adam(learning_rate=lr_schedule),
+    loss="binary_crossentropy",
+    metrics=["accuracy"],
+)
+
+callbacks = [
+    tf.keras.callbacks.ModelCheckpoint(
+        "best_deepfake_model_fixed.keras",
+        save_best_only=True,
+        monitor="val_accuracy",
+        mode="max",
+    ),
+    tf.keras.callbacks.EarlyStopping(
+        patience=5, restore_best_weights=True, monitor="val_loss"
+    ),
+]
+
+print("\n🔥 STARTING TRAINING (OPTIMIZED INPUT 0-255)...")
+history = model.fit(
+    train_dataset, epochs=EPOCHS, validation_data=val_dataset, callbacks=callbacks
+)
+
+# Plot results
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.plot(history.history["accuracy"], label="Train Acc")
+plt.plot(history.history["val_accuracy"], label="Val Acc")
+plt.title("Accuracy")
+plt.legend()
+plt.subplot(1, 2, 2)
+plt.plot(history.history["loss"], label="Train Loss")
+plt.plot(history.history["val_loss"], label="Val Loss")
+plt.title("Loss")
+plt.legend()
+plt.show()
+
+--- Cell 40 ---
+import numpy as np
+import matplotlib.pyplot as plt
+import cv2
+import os
+import random
+
+# ================= CONFIGURATION =================
+DATA_DIR = "preprocessed_output"  # Folder containing .npy files
+
+# ================= LOAD DATA =================
+print("⏳ Loading .npy files...")
+
+try:
+    # Load paths and labels
+    train_paths = np.load(os.path.join(DATA_DIR, "train_paths.npy"), allow_pickle=True)
+    train_labels = np.load(
+        os.path.join(DATA_DIR, "train_labels.npy"), allow_pickle=True
+    )
+    print(f"✅ Loaded {len(train_paths)} images successfully.")
+except Exception as e:
+    print(f"❌ Error loading data: {e}")
+    exit()
+
+# ================= SELECT SAMPLES =================
+# Find indices for Real (0) and Fake (1)
+real_indices = np.where(train_labels == 0)[0]
+fake_indices = np.where(train_labels == 1)[0]
+
+# Pick 5 random images from each class
+samples_real = np.random.choice(real_indices, 5, replace=False)
+samples_fake = np.random.choice(fake_indices, 5, replace=False)
+
+# ================= PLOT IMAGES =================
+plt.figure(figsize=(15, 6))
+plt.suptitle("Dataset Samples Preview (Top: REAL | Bottom: FAKE)", fontsize=16)
+
+# 1. Plot REAL Images
+for i, idx in enumerate(samples_real):
+    path = train_paths[idx]
+
+    # Read image
+    img = cv2.imread(path)
+    if img is not None:
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)  # Convert BGR to RGB
+
+        plt.subplot(2, 5, i + 1)  # Row 1
+        plt.imshow(img)
+        plt.title(f"REAL\n{os.path.basename(path)}", fontsize=8)
+        plt.axis("off")
+
+# 2. Plot FAKE Images
+for i, idx in enumerate(samples_fake):
+    path = train_paths[idx]
+
+    # Read image
+    img = cv2.imread(path)
+    if img is not None:
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)  # Convert BGR to RGB
+
+        plt.subplot(2, 5, i + 6)  # Row 2 (Index starts from 6)
+        plt.imshow(img)
+        plt.title(f"FAKE\n{os.path.basename(path)}", fontsize=8)
+        plt.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+--- Cell 42 ---
+import matplotlib.pyplot as plt
+import pandas as pd
+import re
+
+# ================= 1. RAW TRAINING LOG DATA =================
+# (Paste your log output here)
+log_data = """
+Epoch 1/20 - accuracy: 0.7638 - loss: 0.5597 - val_accuracy: 0.8511 - val_loss: 0.3226
+Epoch 2/20 - accuracy: 0.8346 - loss: 0.3795 - val_accuracy: 0.9039 - val_loss: 0.2024
+Epoch 3/20 - accuracy: 0.8629 - loss: 0.3068 - val_accuracy: 0.9141 - val_loss: 0.1855
+Epoch 4/20 - accuracy: 0.8813 - loss: 0.2624 - val_accuracy: 0.9194 - val_loss: 0.1643
+Epoch 5/20 - accuracy: 0.8936 - loss: 0.2364 - val_accuracy: 0.9238 - val_loss: 0.1534
+Epoch 6/20 - accuracy: 0.9059 - loss: 0.2111 - val_accuracy: 0.9247 - val_loss: 0.1487
+Epoch 7/20 - accuracy: 0.9113 - loss: 0.1926 - val_accuracy: 0.9384 - val_loss: 0.1308
+Epoch 8/20 - accuracy: 0.9196 - loss: 0.1793 - val_accuracy: 0.9412 - val_loss: 0.1158
+Epoch 9/20 - accuracy: 0.9252 - loss: 0.1622 - val_accuracy: 0.9361 - val_loss: 0.1277
+Epoch 10/20 - accuracy: 0.9278 - loss: 0.1573 - val_accuracy: 0.9370 - val_loss: 0.1224
+Epoch 11/20 - accuracy: 0.9288 - loss: 0.1492 - val_accuracy: 0.9399 - val_loss: 0.1168
+Epoch 12/20 - accuracy: 0.9327 - loss: 0.1422 - val_accuracy: 0.9403 - val_loss: 0.1173
+Epoch 13/20 - accuracy: 0.9366 - loss: 0.1342 - val_accuracy: 0.9426 - val_loss: 0.1140
+Epoch 14/20 - accuracy: 0.9399 - loss: 0.1271 - val_accuracy: 0.9412 - val_loss: 0.1177
+Epoch 15/20 - accuracy: 0.9398 - loss: 0.1267 - val_accuracy: 0.9423 - val_loss: 0.1148
+Epoch 16/20 - accuracy: 0.9412 - loss: 0.1245 - val_accuracy: 0.9444 - val_loss: 0.1106
+Epoch 17/20 - accuracy: 0.9427 - loss: 0.1192 - val_accuracy: 0.9437 - val_loss: 0.1111
+Epoch 18/20 - accuracy: 0.9440 - loss: 0.1177 - val_accuracy: 0.9438 - val_loss: 0.1114
+Epoch 19/20 - accuracy: 0.9409 - loss: 0.1206 - val_accuracy: 0.9423 - val_loss: 0.1125
+Epoch 20/20 - accuracy: 0.9429 - loss: 0.1178 - val_accuracy: 0.9431 - val_loss: 0.1116
+"""
+
+# ================= 2. PARSE DATA =================
+epochs = []
+acc = []
+loss = []
+val_acc = []
+val_loss = []
+
+# Use Regex to extract numbers from each line
+for line in log_data.strip().split("\n"):
+    match = re.search(
+        r"Epoch (\d+).*accuracy: ([\d.]+).*loss: ([\d.]+).*val_accuracy: ([\d.]+).*val_loss: ([\d.]+)",
+        line,
+    )
+    if match:
+        epochs.append(int(match.group(1)))
+        acc.append(float(match.group(2)))
+        loss.append(float(match.group(3)))
+        val_acc.append(float(match.group(4)))
+        val_loss.append(float(match.group(5)))
+
+# Create a DataFrame for easier handling
+df = pd.DataFrame(
+    {
+        "Epoch": epochs,
+        "Train Accuracy": acc,
+        "Train Loss": loss,
+        "Val Accuracy": val_acc,
+        "Val Loss": val_loss,
+    }
+)
+
+# ================= 3. PLOT RESULTS =================
+plt.figure(figsize=(14, 6))
+
+# Plot 1: Accuracy
+plt.subplot(1, 2, 1)
+plt.plot(
+    df["Epoch"], df["Train Accuracy"], label="Train Accuracy", marker="o", color="blue"
+)
+plt.plot(
+    df["Epoch"],
+    df["Val Accuracy"],
+    label="Validation Accuracy",
+    marker="o",
+    color="orange",
+)
+plt.title("Training vs. Validation Accuracy")
+plt.xlabel("Epoch")
+plt.ylabel("Accuracy")
+plt.legend()
+plt.grid(True, linestyle="--", alpha=0.7)
+
+# Plot 2: Loss
+plt.subplot(1, 2, 2)
+plt.plot(df["Epoch"], df["Train Loss"], label="Train Loss", marker="o", color="blue")
+plt.plot(df["Epoch"], df["Val Loss"], label="Validation Loss", marker="o", color="red")
+plt.title("Training vs. Validation Loss")
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.legend()
+plt.grid(True, linestyle="--", alpha=0.7)
+
+plt.tight_layout()
+plt.savefig("training_results_chart.png")  # Save chart to file
+plt.show()
+
+# ================= 4. PRINT STATISTICS =================
+print("-" * 40)
+print("📊 TRAINING PERFORMANCE SUMMARY")
+print("-" * 40)
+
+# Find Best Epoch based on Validation Accuracy
+best_acc_idx = df["Val Accuracy"].idxmax()
+best_epoch_acc = df.loc[best_acc_idx, "Epoch"]
+best_val_acc = df.loc[best_acc_idx, "Val Accuracy"]
+
+# Find Best Epoch based on Validation Loss
+best_loss_idx = df["Val Loss"].idxmin()
+best_epoch_loss = df.loc[best_loss_idx, "Epoch"]
+best_val_loss = df.loc[best_loss_idx, "Val Loss"]
+
+print(f"🏆 Best Validation Accuracy: {best_val_acc*100:.2f}% (Epoch {best_epoch_acc})")
+print(f"📉 Lowest Validation Loss:   {best_val_loss:.4f}  (Epoch {best_epoch_loss})")
+print("-" * 40)
+print(f"🏁 Final Epoch (20) Accuracy: {df.iloc[-1]['Val Accuracy']*100:.2f}%")
+print(f"🏁 Final Epoch (20) Loss:     {df.iloc[-1]['Val Loss']:.4f}")
+print("-" * 40)
+
+if best_epoch_acc == best_epoch_loss:
+    print(
+        f"✅ RECOMMENDED MODEL: The model from Epoch {best_epoch_acc} is the absolute best."
+    )
+else:
+    print(
+        f"⚠️ NOTE: Best Accuracy was at Epoch {best_epoch_acc}, but Lowest Loss was at Epoch {best_epoch_loss}."
+    )
+    print("   (Usually, the checkpoint with Lowest Loss is preferred for stability).")
+
+--- Cell 46 ---
+import pandas as pd
+import numpy as np
+
+# 1. Data are extracted manually from your 20 epoch output
+history_data = {
+    "Epoch": list(range(1, 21)),
+    "accuracy": [
+        0.6233,
+        0.6944,
+        0.7129,
+        0.7210,
+        0.7322,
+        0.7344,
+        0.7363,
+        0.7387,
+        0.7457,
+        0.7439,
+        0.7494,
+        0.7507,
+        0.7518,
+        0.7539,
+        0.7536,
+        0.7552,
+        0.7554,
+        0.7564,
+        0.7604,
+        0.7585,
+    ],
+    "auc": [
+        0.6697,
+        0.7675,
+        0.7895,
+        0.8004,
+        0.8108,
+        0.8134,
+        0.8172,
+        0.8197,
+        0.8244,
+        0.8244,
+        0.8284,
+        0.8300,
+        0.8321,
+        0.8326,
+        0.8337,
+        0.8332,
+        0.8346,
+        0.8369,
+        0.8367,
+        0.8371,
+    ],
+    "loss": [
+        0.6477,
+        0.5733,
+        0.5476,
+        0.5321,
+        0.5180,
+        0.5117,
+        0.5046,
+        0.4990,
+        0.4922,
+        0.4903,
+        0.4839,
+        0.4798,
+        0.4756,
+        0.4738,
+        0.4715,
+        0.4714,
+        0.4672,
+        0.4648,
+        0.4634,
+        0.4626,
+    ],
+    "val_accuracy": [
+        0.6828,
+        0.7177,
+        0.6966,
+        0.7139,
+        0.7428,
+        0.7443,
+        0.7249,
+        0.7249,
+        0.7337,
+        0.7428,
+        0.7386,
+        0.7407,
+        0.7454,
+        0.7466,
+        0.7452,
+        0.7458,
+        0.7443,
+        0.7501,
+        0.7464,
+        0.7477,
+    ],
+    "val_auc": [
+        0.7617,
+        0.7867,
+        0.7967,
+        0.8014,
+        0.8038,
+        0.8089,
+        0.8109,
+        0.8071,
+        0.8132,
+        0.8139,
+        0.8142,
+        0.8146,
+        0.8193,
+        0.8154,
+        0.8166,
+        0.8178,
+        0.8177,
+        0.8142,
+        0.8160,
+        0.8177,
+    ],
+    "val_loss": [
+        0.5848,
+        0.5539,
+        0.5421,
+        0.5287,
+        0.5269,
+        0.5102,
+        0.5109,
+        0.5079,
+        0.4978,
+        0.4962,
+        0.4920,
+        0.4909,
+        0.4870,
+        0.4892,
+        0.4849,
+        0.4854,
+        0.4825,
+        0.4860,
+        0.4829,
+        0.4793,
+    ],
+}
+
+# 2. Convert data to Pandas DataFrame
+df = pd.DataFrame(history_data)
+df = df.set_index("Epoch")  # Set Epoch as index
+
+# 3. Calculate overall statistics
+# Finding index (epoch) of best metrics
+best_val_loss_epoch = df["val_loss"].idxmin()
+best_val_auc_epoch = df["val_auc"].idxmax()
+best_val_acc_epoch = df["val_accuracy"].idxmax()
+
+# Get best values
+best_val_loss = df["val_loss"].min()
+best_val_auc = df["val_auc"].max()
+best_val_acc = df["val_accuracy"].max()
+
+# Get values at the final epoch (Epoch 20)
+final_epoch_data = df.loc[20]
+generalization_gap_auc = final_epoch_data["auc"] - final_epoch_data["val_auc"]
+generalization_gap_acc = final_epoch_data["accuracy"] - final_epoch_data["val_accuracy"]
+
+# 4. Create Statistics Table (as DataFrame)
+summary_data = {
+    "Index": [
+        "Best Epoch (by Val Loss)",
+        "Best Val Loss  (Lowest)",
+        "Best Val AUC  (Highest)",
+        "Best Val Accuracy  (Highest)",
+        "Acc Gap (Train - Val) at Epoch 20",
+        "AUC Gap (Train - Val) at Epoch 20",
+    ],
+    "Value": [
+        f"Epoch {best_val_loss_epoch}",
+        f"{best_val_loss:.4f}",
+        f"{best_val_auc:.4f} (at Epoch {best_val_auc_epoch})",
+        f"{best_val_acc:.4f} (at Epoch {best_val_acc_epoch})",
+        f"{generalization_gap_acc:.4f} (or {generalization_gap_acc*100:.2f}%)",
+        f"{generalization_gap_auc:.4f} (hay {generalization_gap_auc*100:.2f}%)",
+    ],
+}
+
+summary_df = pd.DataFrame(summary_data)
+
+# 5. Print Statistics Table
+print("===============================================================")
+print("             OVERALL TRAINING PROCESS SUMMARY")
+print("===============================================================")
+# Use to_string to print the table nicely without index
+print(summary_df.to_string(index=False))
+print("===============================================================")
+
+--- Cell 48 ---
+import tensorflow as tf
+import numpy as np
+import os
+import matplotlib.pyplot as plt
+from sklearn.metrics import classification_report, confusion_matrix
+import seaborn as sns
+
+# --- CONFIGURATION ---
+DATA_DIR = "preprocessed_output"
+MODEL_PATH = "best_deepfake_model_fixed.keras"  # Load the best saved model
+BATCH_SIZE = 16
+
+print("🚀 EVALUATING ON TEST SET (UNSEEN DATA)...")
+
+# 1. Load Test Data
+try:
+    X_test_paths = np.load(os.path.join(DATA_DIR, "test_paths.npy"), allow_pickle=True)
+    y_test_labels = np.load(
+        os.path.join(DATA_DIR, "test_labels.npy"), allow_pickle=True
+    )
+    print(f"✅ Loaded {len(X_test_paths)} Test images.")
+except Exception as e:
+    print(f"❌ Error loading Test data: {e}")
+    exit()
+
+
+# 2. Image Processing Function (Must match training preprocessing)
+def process_path(file_path):
+    # Read image
+    img = tf.io.read_file(file_path)
+    img = tf.image.decode_jpeg(img, channels=3)
+    # Resize
+    img = tf.image.resize(img, (224, 224))
+    # Cast to float32 (Input remains 0-255)
+    img = tf.cast(img, tf.float32)
+    return img
+
+
+# Create Dataset
+test_dataset = tf.data.Dataset.from_tensor_slices(X_test_paths)
+test_dataset = test_dataset.map(process_path, num_parallel_calls=tf.data.AUTOTUNE)
+test_dataset = test_dataset.batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+
+# 3. Load Model
+print("⏳ Loading best model...")
+model = tf.keras.models.load_model(MODEL_PATH)
+
+# 4. Run Predictions
+print("🔮 Running predictions...")
+predictions = model.predict(test_dataset, verbose=1)
+
+# Convert probabilities to binary labels (0 or 1) with threshold 0.5
+y_pred = (predictions > 0.5).astype(int).flatten()
+y_true = y_test_labels.astype(int)
+
+# 5. Classification Report
+print("\n📊 DETAILED CLASSIFICATION REPORT:")
+print(classification_report(y_true, y_pred, target_names=["REAL (0)", "FAKE (1)"]))
+
+# 6. Plot Confusion Matrix
+cm = confusion_matrix(y_true, y_pred)
+plt.figure(figsize=(6, 5))
+sns.heatmap(
+    cm,
+    annot=True,
+    fmt="d",
+    cmap="Blues",
+    xticklabels=["REAL", "FAKE"],
+    yticklabels=["REAL", "FAKE"],
+)
+plt.xlabel("Predicted Label")
+plt.ylabel("Actual Label")
+plt.title("Confusion Matrix (Test Set)")
+plt.show()
+
+--- Cell 9 ---
+import tensorflow as tf
+import sys
+import platform
+import psutil
+
+print("================================================")
+print("      Check system configuration of PYTHON/GPU")
+print("================================================")
+
+# --- 1. Check version TensorFlow ---
+print(f"✅ Version TensorFlow: {tf.__version__}")
+if tf.config.list_physical_devices("GPU"):
+    print("✅ TensorFlow are regconized GPU.")
+else:
+    print("⚠️ Warning: TensorFlow does NOT recognize GPU. Training will be very slow.")
+
+# --- 2. Check available GPU devices ---
+gpus = tf.config.list_physical_devices("GPU")
+if gpus:
+    print(f"\n✨ TOTAL GPU DEVICES: {len(gpus)}")
+    try:
+        # Limit GPU memory usage to avoid crashes
+        for gpu in gpus:
+            tf.config.experimental.set_memory_growth(gpu, True)
+            print(f"   - GPU Name: {gpu.name}")
+    except RuntimeError as e:
+        print(f"❌ GPU memory configuration error: {e}")
+else:
+    print("   - No GPU found, running on CPU.")
+
+
+# --- 3. Check System Configuration (CPU/RAM) ---
+print("\n🖥️ SYSTEM INFORMATION:")
+print(f"   - Operating System: {platform.system()} {platform.release()}")
+print(f"   - Python Version: {sys.version}")
+print(f"   - Number of CPU Cores: {psutil.cpu_count(logical=False)} (Physical)")
+# --- 4. Check Memory (RAM) ---
+mem = psutil.virtual_memory()
+total_ram_gb = mem.total / (1024**3)
+available_ram_gb = mem.available / (1024**3)
+
+print(f"   - Total RAM: {total_ram_gb:.2f} GB")
+print(f"   - Available RAM: {available_ram_gb:.2f} GB")
+
+if available_ram_gb < 4.0 and gpus:
+    print(
+        "⚠️ Warning: Available RAM is low. Consider reducing BATCH_SIZE to avoid memory errors."
+    )
+
+print("================================================")
+
+--- Cell 11 ---
+import tensorflow as tf
+import gc
+
+print("🧹 Cleaning memory..")
+
+# 1. Clear Keras/TensorFlow session (Release old Graph)
+tf.keras.backend.clear_session()
+
+# 2. Force Python garbage collection
+# Run multiple times to ensure cleanup
+for i in range(5):
+    gc.collect()
+
+print("✅ Sent command to free RAM.")
+
+--- Cell 13 ---
+import os
+import shutil
+
+kaggle_dir = os.path.join(os.path.expanduser("~"), ".kaggle")
+os.makedirs(kaggle_dir, exist_ok=True)
+
+kaggle_json_path = os.path.join(kaggle_dir, "kaggle.json")
+
+if os.path.exists("kaggle.json"):
+    shutil.move("kaggle.json", kaggle_json_path)
+    os.chmod(
+        kaggle_json_path, 0o600
+    )  # Đặt quyền (hoạt động trên Linux/Mac, Windows bỏ qua)
+    print("Kaggle API credentials set up successfully.")
+else:
+    print("kaggle.json not found. Please upload it to the session storage.")
+
+--- Cell 14 ---
+# Lệnh này sẽ cài kaggle vào đúng môi trường 3.11
+!python -m pip install kaggle
+
+--- Cell 16 ---
+import cv2
+import os
+import torch
+import numpy as np
+from facenet_pytorch import MTCNN
+from tqdm import tqdm
+from PIL import Image
+
+# ================= CONFIGURATION =================
+BASE_VIDEO_DIR = "FF++"  # Base directory containing the dataset
+OUTPUT_DIR = "processed_dataset_mtcnn"  # Directory to save images after cropping
+
+# Input directory structure
+REAL_DIR = os.path.join(BASE_VIDEO_DIR, "real")
+FAKE_DIR = os.path.join(BASE_VIDEO_DIR, "fake")
+
+# Cropping settings
+FRAME_INTERVAL = 10  # Process every 10th frame (to avoid duplication and reduce load)
+IMAGE_SIZE = 224  # Output image size (e.g., 224x224 for EfficientNet/ResNet)
+MARGIN = 20  # Padding (add extra 20 pixels around the face)
+
+# ================= INITIALIZE MTCNN =================
+# Automatically select GPU if available, otherwise use CPU
+device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+print(f"🚀 Running on device: {device}")
+
+# Initialize MTCNN model
+# keep_all=False: Only take the one largest/clearest face in the frame (avoids bystanders)
+# select_largest=True: Prioritize the largest face
+mtcnn = MTCNN(
+    image_size=IMAGE_SIZE,
+    margin=MARGIN,
+    keep_all=False,
+    select_largest=True,
+    post_process=False,
+    device=device,
+)
+
+
+# ================= PROCESSING FUNCTION =================
+def process_videos_in_folder(input_dir, label_name):
+    """
+    Iterates through the folder, reads videos, crops faces, and saves to output.
+    input_dir: Path to folder containing videos (e.g., FF++/real)
+    label_name: Label name for file naming (e.g., 'real' or 'fake')
+    """
+
+    # Create corresponding output directory (e.g., processed_dataset_mtcnn/real)
+    save_dir = os.path.join(OUTPUT_DIR, label_name)
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Get list of videos
+    if not os.path.exists(input_dir):
+        print(f"⚠️ Directory not found: {input_dir}")
+        return
+
+    video_files = [
+        f
+        for f in os.listdir(input_dir)
+        if f.lower().endswith((".mp4", ".avi", ".mov", ".mkv"))
+    ]
+    print(f"📂 Processing {len(video_files)} videos in '{label_name}'...")
+
+    # Loop through each video (Use tqdm to show progress bar)
+    for video_file in tqdm(video_files, desc=f"Processing {label_name}"):
+        video_path = os.path.join(input_dir, video_file)
+        cap = cv2.VideoCapture(video_path)
+
+        frame_count = 0
+        video_name_no_ext = os.path.splitext(video_file)[
+            0
+        ]  # Video name without extension
+
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break  # End of video
+
+            frame_count += 1
+
+            # Process only 10th, 20th, 30th... frames (Save time)
+            if frame_count % FRAME_INTERVAL != 0:
+                continue
+
+            try:
+                # Convert from BGR (OpenCV) to RGB (PIL) because MTCNN expects RGB
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                frame_pil = Image.fromarray(frame_rgb)
+
+                # Create filename to save
+                # Example: real_video01_frame100.jpg
+                save_path = os.path.join(
+                    save_dir, f"{label_name}_{video_name_no_ext}_f{frame_count}.jpg"
+                )
+
+                # Crop and save image directly using MTCNN function
+                # This function automatically detects face, crops, resizes to 224x224, and saves to disk
+                mtcnn(frame_pil, save_path=save_path)
+
+            except Exception as e:
+                # Skip if no face detected or file error occurs
+                pass
+
+        cap.release()
+
+
+# ================= RUN PROGRAM =================
+if __name__ == "__main__":
+    print("🎬 STARTING AUTOMATIC FRAME EXTRACTION...")
+
+    # 1. Process REAL folder
+    process_videos_in_folder(REAL_DIR, "real")
+
+    # 2. Process FAKE folder
+    process_videos_in_folder(FAKE_DIR, "fake")
+
+    print(f"\n✅ Finished! Check images in directory: {OUTPUT_DIR}")
+
+--- Cell 18 ---
+import cv2
+import os
+from tqdm import tqdm
+
+# --- CONFIGURATION ---
+# 1. Directory containing original images (Cropped faces from the previous step)
+INPUT_ROOT_DIR = "processed_dataset_mtcnn"
+
+# 2. Directory to save NEW images after resizing
+OUTPUT_ROOT_DIR = "dataset_normalized_224"
+
+# 3. Target size (Should be 224x224 for EfficientNetB0)
+TARGET_SIZE = (224, 224)
+
+
+def resize_images_in_folder(input_subfolder, output_subfolder):
+    """
+    Reads images from a subdirectory, resizes them, and saves to a new folder.
+    """
+    # Full paths
+    src_path = os.path.join(INPUT_ROOT_DIR, input_subfolder)
+    dst_path = os.path.join(OUTPUT_ROOT_DIR, output_subfolder)
+
+    # Check if source directory exists
+    if not os.path.exists(src_path):
+        print(f"⚠️ Source directory not found: {src_path}")
+        return
+
+    # Create destination directory if it doesn't exist
+    os.makedirs(dst_path, exist_ok=True)
+
+    # Get list of images
+    images = [
+        f
+        for f in os.listdir(src_path)
+        if f.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))
+    ]
+    print(f"🔄 Processing {len(images)} images in folder '{input_subfolder}'...")
+
+    # Iterate and resize
+    count = 0
+    for img_name in tqdm(images, desc=f"Resizing {input_subfolder}"):
+        try:
+            # 1. Read image
+            img_path = os.path.join(src_path, img_name)
+            img = cv2.imread(img_path)
+
+            if img is None:
+                continue
+
+            # 2. Resize
+            # cv2.INTER_AREA is best for shrinking images (resampling)
+            img_resized = cv2.resize(img, TARGET_SIZE, interpolation=cv2.INTER_AREA)
+
+            # 3. Save image
+            save_path = os.path.join(dst_path, img_name)
+            cv2.imwrite(save_path, img_resized)
+            count += 1
+        except Exception as e:
+            print(f"❌ Error processing file {img_name}: {e}")
+
+    print(f"✅ Finished resizing {count} images. Saved to: {dst_path}\n")
+
+
+# --- RUN PROGRAM ---
+if __name__ == "__main__":
+    print(f"🚀 STARTING SIZE SYNCHRONIZATION TO {TARGET_SIZE}...\n")
+
+    # Resize Real folder
+    resize_images_in_folder("real", "real")
+
+    # Resize Fake folder
+    resize_images_in_folder("fake", "fake")
+
+    print("🎉 ALL DONE!")
+
+--- Cell 21 ---
+import cv2
+import os
+import numpy as np
+from tqdm import tqdm
+import random
+
+# ================= CONFIGURATION =================
+# Source from original resized Fake images
+INPUT_DIR = "dataset_normalized_224/fake"
+# Save to 'augmented_data' folder (to trick the previous pipeline into thinking data exists)
+OUTPUT_DIR = "dataset_normalized_224/augmented_data"
+TARGET_COUNT = 2000  # Number of additional images to generate
+
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+# ================= IMAGE AUGMENTATION FUNCTION =================
+def augment_image(image):
+    """
+    This function applies random transformations to create a new image
+    from an existing one while preserving sharpness.
+    """
+    rows, cols, _ = image.shape
+
+    # 1. Horizontal Flip - 50% probability
+    if random.random() > 0.5:
+        image = cv2.flip(image, 1)
+
+    # 2. Slight Rotation - From -15 to +15 degrees
+    angle = random.uniform(-15, 15)
+    M = cv2.getRotationMatrix2D((cols / 2, rows / 2), angle, 1)
+    image = cv2.warpAffine(image, M, (cols, rows), borderMode=cv2.BORDER_REFLECT)
+
+    # 3. Brightness Adjustment
+    brightness = random.uniform(0.8, 1.2)  # Darker or brighter by 20%
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * brightness, 0, 255)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+    # 4. Slight Zoom (Crop and Resize)
+    zoom = random.uniform(0.85, 1.0)  # Max zoom in 15%
+    if zoom < 1.0:
+        crop_h = int(rows * zoom)
+        crop_w = int(cols * zoom)
+        start_y = (rows - crop_h) // 2
+        start_x = (cols - crop_w) // 2
+        image = image[start_y : start_y + crop_h, start_x : start_x + crop_w]
+        image = cv2.resize(image, (cols, rows))  # Resize back to 224x224
+
+    return image
+
+
+# ================= RUN PROGRAM =================
+if __name__ == "__main__":
+    # 1. Get list of original images
+    print("⏳ Loading list of original images...")
+    image_files = [
+        f for f in os.listdir(INPUT_DIR) if f.endswith((".jpg", ".jpeg", ".png"))
+    ]
+
+    if len(image_files) == 0:
+        print("❌ Error: No images found in original Fake directory!")
+        exit()
+
+    print(
+        f"✅ Found {len(image_files)} original images. Starting generation of {TARGET_COUNT} new images..."
+    )
+
+    # 2. Image Generation Loop
+    count = 0
+    pbar = tqdm(total=TARGET_COUNT)
+
+    while count < TARGET_COUNT:
+        # Randomly select 1 original image
+        random_file = random.choice(image_files)
+        img_path = os.path.join(INPUT_DIR, random_file)
+
+        img = cv2.imread(img_path)
+        if img is None:
+            continue
+
+        # Augment image
+        aug_img = augment_image(img)
+
+        # Save image
+        save_name = f"aug_fake_{count:04d}.jpg"
+        save_path = os.path.join(OUTPUT_DIR, save_name)
+        cv2.imwrite(save_path, aug_img)
+
+        count += 1
+        pbar.update(1)
+
+    pbar.close()
+    print(f"\n🎉 COMPLETED! {count} high-quality images generated in: {OUTPUT_DIR}")
+    print(
+        "👉 NEXT STEP: Run 'preprocess_all_data.py' (Data Merge) again, then Retrain!"
+    )
+
+--- Cell 23 ---
+import os
+import cv2
+
+# --- Organization folder ---
+# Base directory containing video data (REAL and FAKE)
+BASE_VIDEO_DIR = "FF++"
+
+# Directories containing REAL and FAKE videos
+REAL_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "real")
+FAKE_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "fake")
+
+# Output directory to save extracted frames
+OUTPUT_DIR = "output"
+REAL_FRAME_OUTPUT_DIR = os.path.join(OUTPUT_DIR, "real_frames")
+FAKE_FRAME_OUTPUT_DIR = os.path.join(OUTPUT_DIR, "fake_frames")
+
+# Frame extraction rate (e.g., 10 means extract 1 frame every 10 frames)
+FRAME_SKIP_RATE = 10
+# If you want to extract ALL frames, set FRAME_SKIP_RATE = 1
+
+
+# --- Frame extraction function ---
+def extract_frames_from_video(video_path, output_dir, video_name, skip_rate):
+    """
+    Extract frames from a video and save them to the output directory.
+    """
+    if not os.path.exists(video_path):
+        print(f"⚠️ Warning: Video not found at path: {video_path}")
+        return
+
+    # Open video
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        print(f"❌ Error: Cannot open video: {video_path}")
+        return
+
+    frame_count = 0
+    saved_frame_count = 0
+
+    # Start reading frames
+    while True:
+        # Read a frame
+        ret, frame = cap.read()
+
+        # If no more frames can be read (video ended), exit
+        if not ret:
+            break
+
+        # Only save the frame if it satisfies the skip rate
+        if frame_count % skip_rate == 0:
+            # Create filename for the frame: <video_name>_frame<frame_count>.jpg
+            frame_filename = (
+                f"{os.path.splitext(video_name)[0]}_frame{frame_count:06d}.jpg"
+            )
+            save_path = os.path.join(output_dir, frame_filename)
+
+            # Lưu khung hình
+            cv2.imwrite(save_path, frame)
+            saved_frame_count += 1
+
+        frame_count += 1
+
+    # Release the VideoCapture object
+    cap.release()
+    print(f"✅ Completed: {video_name}. Extracted {saved_frame_count} frames.")
+
+
+# --- Main function to process directories ---
+def process_videos_in_directory(video_dir, frame_output_dir, label):
+    """
+    Iterate through all files in the directory, identify videos, and call the extraction function.
+    """
+    print(f"\n--- Starting to process directory {label} ({video_dir}) ---")
+
+    # 1. Create output directory if it doesn't exist
+    os.makedirs(frame_output_dir, exist_ok=True)
+    print(f"📁 Output directory is set up: {frame_output_dir}")
+    # 2. Get list of all files in the directory
+    try:
+        video_files = os.listdir(video_dir)
+    except FileNotFoundError:
+        print(
+            f"❌ Error: The source video directory {video_dir} does not exist. Please check the path."
+        )
+        return
+
+    # 3. Iterate through each file
+    for video_name in video_files:
+        # Only process files with .mp4, .avi, .mov extensions (can add more formats if needed)
+        if video_name.lower().endswith((".mp4", ".avi", ".mov")):
+            video_path = os.path.join(video_dir, video_name)
+            print(f"⏳ Processing video: {video_name}")
+
+            # Call extraction function
+            extract_frames_from_video(
+                video_path, frame_output_dir, video_name, FRAME_SKIP_RATE
+            )
+        else:
+            print(f"ℹ️ Skipping non-video file: {video_name}")
+
+    print(f"--- Finished processing directory {label} ---")
+
+
+# --- Main Program Execution ---
+if __name__ == "__main__":
+    print("--- VIDEO FRAME EXTRACTION PROGRAM STARTED ---")
+    print(
+        f"Extraction parameters: Skipping {FRAME_SKIP_RATE - 1} frames between each saved frame."
+    )
+
+    # Process REAL videos
+    process_videos_in_directory(REAL_VIDEO_DIR, REAL_FRAME_OUTPUT_DIR, "REAL")
+
+    # Handling video FAKE
+    process_videos_in_directory(FAKE_VIDEO_DIR, FAKE_FRAME_OUTPUT_DIR, "FAKE")
+
+    print("\n🎉 VIDEO FRAME EXTRACTION PROGRAM COMPLETED! 🎉")
+    print(f"Check results in directory: {OUTPUT_DIR}")
+
+--- Cell 25 ---
+import os
+import cv2
+
+# --- Directory Configuration ---
+# Base directory containing video data (REAL and FAKE)
+BASE_VIDEO_DIR = "FF++"
+
+# Directories containing REAL and FAKE videos
+REAL_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "real")
+FAKE_VIDEO_DIR = os.path.join(BASE_VIDEO_DIR, "fake")
+
+# Video formats to process
+VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".webm")
+
+
+# --- Frame Counting Function ---
+def count_frames_in_video(video_path):
+    """
+    Use OpenCV to open the video and get the total number of frames (cv2.CAP_PROP_FRAME_COUNT).
+    """
+    if not os.path.exists(video_path):
+        return None, "File not found"
+
+    # Open video
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return None, "Could not open video"
+
+    # Get total number of frames using CAP_PROP_FRAME_COUNT property
+    # This value is a float, convert it to an integer
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    # Release the VideoCapture object
+    cap.release()
+
+    return frame_count, None
+
+
+# --- Main Function to Process Directory and Print Report ---
+def process_and_report(video_dir, label):
+    """
+    Iterate through all files in the directory, count frames, and print the results.
+    """
+    print(f"\n--- FRAME COUNTING for directory {label} ({video_dir}) ---")
+
+    # List to store statistics
+    stats = []
+
+    try:
+        # Get list of all files in the directory
+        video_files = os.listdir(video_dir)
+    except FileNotFoundError:
+        print(
+            f"❌ Error: The source video directory {video_dir} does not exist. Please check the path."
+        )
+        return
+
+    total_videos = 0
+
+    # 1. Iterate through each file
+    for video_name in video_files:
+        # Only process video files
+        if video_name.lower().endswith(VIDEO_EXTENSIONS):
+            video_path = os.path.join(video_dir, video_name)
+            total_videos += 1
+
+            # Call frame counting function
+            frame_count, error = count_frames_in_video(video_path)
+
+            if error:
+                # Record error if any
+                stats.append((video_name, "ERROR", error))
+            else:
+                # Record successful result
+                stats.append((video_name, frame_count, "OK"))
+
+    # 2. Print report
+    print(f"\n📊 Total {total_videos} videos found.")
+    print("-" * 50)
+    print(f"{'Name Video':<30} | {'Number of Frames':<15} | {'Status':<10}")
+    print("-" * 50)
+
+    total_frames = 0
+
+    for name, count, status in stats:
+        if status == "OK":
+            print(f"{name:<30} | {count:<15,} | {status:<10}")
+            total_frames += count
+        else:
+            print(
+                f"{name:<30} | {'N/A':<15} | {status} ({count})"
+            )  # count here is error notification
+
+    print("-" * 50)
+    print(f"{'TOTAL FRAMES (OK Videos)':<30} | {total_frames:<15,} |")
+    print("--------------------------------------------------")
+
+
+# --- Main Program Execution ---
+if __name__ == "__main__":
+    print("--- VIDEO FRAME COUNTING PROGRAM STARTED ---")
+
+    # Process REAL videos
+    process_and_report(REAL_VIDEO_DIR, "REAL")
+
+    # Process FAKE videos
+    process_and_report(FAKE_VIDEO_DIR, "FAKE")
+
+    print("\n🎉 VIDEO FRAME COUNTING PROGRAM COMPLETED! 🎉")
+
+--- Cell 27 ---
+import os
+import numpy as np
+import cv2
+from tqdm import tqdm
+from sklearn.model_selection import train_test_split
+
+# --- PATH CONFIGURATION ---
+BASE_DIR = "dataset_normalized_224"
+REAL_DIR = os.path.join(BASE_DIR, "real")
+FAKE_DIR = os.path.join(BASE_DIR, "fake")
+GAN_DIR = os.path.join(BASE_DIR, "augmented_data")
+
+# Directory to save .npy files
+OUTPUT_DIR = "preprocessed_output"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+IMG_SIZE = 224
+
+
+def load_images_from_folder(folder_path, label):
+    images = []
+    labels = []
+
+    if not os.path.exists(folder_path):
+        print(f"⚠️ Warning: Directory not found {folder_path}")
+        return [], []
+
+    file_list = [
+        f for f in os.listdir(folder_path) if f.endswith((".jpg", ".jpeg", ".png"))
+    ]
+    print(f"📂 Loading {len(file_list)} images from: {folder_path}...")
+
+    for filename in tqdm(file_list):
+        img_path = os.path.join(folder_path, filename)
+        try:
+            # Read image
+            img = cv2.imread(img_path)
+            if img is not None:
+                # Resize to ensure consistency (even if resized before)
+                img = cv2.resize(img, (IMG_SIZE, IMG_SIZE))
+
+                # Convert BGR -> RGB (Critical for AI models)
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+                # Decision: Save image PATHS instead of actual image data to avoid RAM overflow.
+                # Loading all images into RAM at once causes Memory Errors.
+                # Saving paths allows us to load them dynamically during training.
+                images.append(img_path)
+                labels.append(label)
+        except Exception as e:
+            pass
+
+    return images, labels
+
+
+# --- 1. LOAD DATA ---
+print("🚀 STARTING DATA AGGREGATION...")
+
+# Load Real (Label 0)
+real_paths, real_labels = load_images_from_folder(REAL_DIR, label=0)
+
+# Load Original Fake (Label 1)
+fake_paths, fake_labels = load_images_from_folder(FAKE_DIR, label=1)
+
+# Load GAN Fake (Label 1)
+gan_paths, gan_labels = load_images_from_folder(GAN_DIR, label=1)
+
+# --- 2. MERGE DATA ---
+X_all = np.array(real_paths + fake_paths + gan_paths)
+y_all = np.array(real_labels + fake_labels + gan_labels)
+
+print(f"\n📊 DATA STATISTICS:")
+print(f"   - Real: {len(real_paths)}")
+print(f"   - Fake (Original): {len(fake_paths)}")
+print(f"   - Fake (GAN): {len(gan_paths)}")
+print(f"   => TOTAL: {len(X_all)} images")
+
+# --- 3. SPLIT TRAIN / VAL (80% Train - 20% Val) ---
+print("\n✂️ Splitting data into Train/Val...")
+X_train, X_val, y_train, y_val = train_test_split(
+    X_all, y_all, test_size=0.2, random_state=42, stratify=y_all
+)
+
+# --- 4. SAVE .NPY FILES ---
+print("💾 Saving file lists to 'preprocessed_output' folder...")
+
+np.save(os.path.join(OUTPUT_DIR, "train_paths.npy"), X_train)
+np.save(os.path.join(OUTPUT_DIR, "train_labels.npy"), y_train)
+np.save(os.path.join(OUTPUT_DIR, "val_paths.npy"), X_val)
+np.save(os.path.join(OUTPUT_DIR, "val_labels.npy"), y_val)
+
+print("✅ COMPLETED! Ready to train EfficientNet.")
+
+--- Cell 29 ---
+import os
+import cv2
+import numpy as np
+
+# --- Directory Configuration ---
+# Root directory containing extracted frames from the previous step
+INPUT_FRAMES_DIR = "output"
+REAL_FRAME_INPUT_DIR = os.path.join(INPUT_FRAMES_DIR, "real_frames")
+FAKE_FRAME_INPUT_DIR = os.path.join(INPUT_FRAMES_DIR, "fake_frames")
+
+# Output directory to save PREPROCESSED frames
+PREPROCESSED_OUTPUT_DIR = "preprocessed_output"
+REAL_FRAME_OUTPUT_DIR = os.path.join(PREPROCESSED_OUTPUT_DIR, "real_processed")
+FAKE_FRAME_OUTPUT_DIR = os.path.join(PREPROCESSED_OUTPUT_DIR, "fake_processed")
+
+# Preprocessing Parameters
+TARGET_SIZE = (
+    128,
+    128,
+)  # Target size for all frames (e.g., input size for ResNet)
+
+# Mean and Standard Deviation Values (Normalization)
+# Using standard ImageNet values (common when using Transfer Learning)
+# If you train from scratch, you should calculate these values from your own dataset.
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406])
+IMAGENET_STD = np.array([0.229, 0.224, 0.225])
+
+
+# --- Frame Preprocessing Function ---
+def preprocess_frame(image_path, target_size, mean_vals, std_vals):
+    """
+    Load frame, resize, and normalize.
+    """
+    # 1. Load image (read image using OpenCV)
+    image = cv2.imread(image_path)
+
+    if image is None:
+        print(f"⚠️ Error: Cannot load image: {image_path}")
+        return None
+
+    # 2. Resize --> Change to Lanzcos
+    # cv2.INTER_AREA is often used for shrinking to avoid aliasing
+    resized_image = cv2.resize(image, target_size, interpolation=cv2.INTER_AREA)
+
+    # 3. Normalize Pixel Values
+
+    # Convert from BGR (OpenCV default) to RGB
+    image_rgb = cv2.cvtColor(resized_image, cv2.COLOR_BGR2RGB)
+
+    # Convert from uint8 (0-255) to float32 (0.0-1.0)
+    image_float = image_rgb.astype(np.float32) / 255.0
+
+    # Apply normalization (Z-score normalization)
+    normalized_image = (image_float - mean_vals) / std_vals
+
+    # Important: Return the preprocessed image as a NumPy array
+    return normalized_image
+
+
+# --- Main Function to Process Directory ---
+def process_frames_in_directory(input_dir, output_dir, label):
+    """
+    Iterate through frames, preprocess, and save results.
+    """
+    print(f"\n--- Starting to preprocess directory {label} ({input_dir}) ---")
+
+    # 1. Create output directory if it doesn't exist
+    os.makedirs(output_dir, exist_ok=True)
+    print(f"📁 Output directory is set up: {output_dir}")
+    # 2. Get list of frames
+    try:
+        frame_files = os.listdir(input_dir)
+    except FileNotFoundError:
+        print(
+            f"❌ Error: The source frames directory {input_dir} does not exist. Please check the path."
+        )
+        return
+
+    processed_count = 0
+
+    # 3. Iterate through each frame
+    for frame_filename in frame_files:
+        if frame_filename.lower().endswith((".jpg", ".png", ".jpeg")):
+            input_path = os.path.join(input_dir, frame_filename)
+
+            # Perform preprocessing
+            processed_frame = preprocess_frame(
+                input_path, TARGET_SIZE, IMAGENET_MEAN, IMAGENET_STD
+            )
+
+            if processed_frame is not None:
+                # IMPORTANT NOTE ABOUT STORAGE:
+                # Normalized frames cannot be saved directly as standard JPG/PNG images.
+                # They are usually saved as NumPy arrays (.npy) to preserve the float32 values.
+
+                # Create output filename (.npy)
+                output_filename = os.path.splitext(frame_filename)[0] + ".npy"
+                output_path = os.path.join(output_dir, output_filename)
+
+                # Save NumPy array
+                np.save(output_path, processed_frame)
+                processed_count += 1
+
+                if processed_count % 1000 == 0:
+                    print(
+                        f"  Processed {processed_count} frames in directory {label}..."
+                    )
+
+    print(
+        f"✅ Completed: Preprocessed and saved {processed_count} frames to directory {output_dir}"
+    )
+    print(f"--- Finished preprocessing directory {label} ---")
+
+
+# --- Main Program Execution ---
+if __name__ == "__main__":
+    print("--- FRAME PREPROCESSING PROGRAM STARTED ---")
+    print(f"Target size: {TARGET_SIZE[0]}x{TARGET_SIZE[1]} pixels.")
+
+    # Process REAL frames
+    process_frames_in_directory(REAL_FRAME_INPUT_DIR, REAL_FRAME_OUTPUT_DIR, "REAL")
+
+    # Process FAKE frames
+    process_frames_in_directory(FAKE_FRAME_INPUT_DIR, FAKE_FRAME_OUTPUT_DIR, "FAKE")
+
+    print("\n🎉 PREPROCESSING COMPLETED! Data is ready for dataset splitting. 🎉")
+
+--- Cell 32 ---
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import os
+
+# --- CONFIGURATION ---
+PREPROCESSED_OUTPUT_DIR = "preprocessed_output"
+
+# 1. Reload split label files
+try:
+    print(f"⏳ Loading data from {PREPROCESSED_OUTPUT_DIR}...")
+    y_train = np.load(
+        os.path.join(PREPROCESSED_OUTPUT_DIR, "train_labels.npy"), allow_pickle=True
+    )
+    y_val = np.load(
+        os.path.join(PREPROCESSED_OUTPUT_DIR, "val_labels.npy"), allow_pickle=True
+    )
+
+    # SỬA LỖI Ở ĐÂY:
+    # Vì chúng ta chỉ chia Train/Val nên y_test sẽ là mảng rỗng
+    y_test = np.array([])
+
+    print("✅ Successfully loaded label files!")
+
+except Exception as e:
+    print(f"❌ Error loading label files: {e}. Using simulated data for chart testing.")
+    # Use simulated data if files are not found
+    SIMULATED_COUNT = 13312
+    y_train = np.concatenate([np.zeros(SIMULATED_COUNT), np.ones(SIMULATED_COUNT)])
+    y_val = np.array([])
+    y_test = np.array([])
+
+
+# 2. Concatenate all labels
+all_labels = np.concatenate([y_train, y_val, y_test])
+
+# 3. Count the number of images
+# Label 0.0 is REAL, Label 1.0 is FAKE
+label_counts = pd.Series(all_labels).value_counts().sort_index()
+
+# Create DataFrame for the chart
+counts = {
+    "REAL (True)": label_counts.get(0.0, 0),
+    "FAKE (False)": label_counts.get(1.0, 0),
+}
+data = pd.Series(counts)
+
+# 4. Plot the chart
+plt.figure(figsize=(8, 6))
+bars = plt.bar(data.index, data.values, color=["#1f77b4", "#ff7f0e"])
+
+# Add count values on top of each bar
+for bar in bars:
+    yval = bar.get_height()
+    plt.text(
+        bar.get_x() + bar.get_width() / 2,
+        yval + (yval * 0.02),
+        f"{int(yval):,}",
+        ha="center",
+        va="bottom",
+        fontsize=12,
+        fontweight="bold",
+    )
+
+plt.title("Statistics of Total Frames (Real vs Fake)", fontsize=14)
+plt.xlabel("Image Type", fontsize=12)
+plt.ylabel("Number of frames", fontsize=12)
+plt.ylim(0, max(data.values) * 1.15)  # Increase y-limit
+plt.grid(axis="y", linestyle="--", alpha=0.7)
+plt.xticks(rotation=0)
+plt.tight_layout()
+
+# Save the chart
+plt.savefig("deepfake_label_statistics_final.png")
+plt.show()
+
+print("\n✅ Completed creating label statistics chart.")
+print(f"Total REAL frames: {counts['REAL (True)']:,}")
+print(f"Total FAKE frames: {counts['FAKE (False)']:,}")
+
+--- Cell 34 ---
+import os
+import numpy as np
+import cv2
+from tqdm import tqdm
+from sklearn.model_selection import train_test_split
+
+# --- PATH CONFIGURATION ---
+BASE_DIR = "dataset_normalized_224"
+REAL_DIR = os.path.join(BASE_DIR, "real")
+FAKE_DIR = os.path.join(BASE_DIR, "fake")
+# Folder containing high-quality Augmented images (formerly named gan_generated)
+AUGMENTED_FAKE_DIR = os.path.join(BASE_DIR, "augmented_data")
+
+# Directory to save .npy files
+OUTPUT_DIR = "preprocessed_output"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+def load_images_from_folder(folder_path, label):
+    images = []
+    labels = []
+
+    if not os.path.exists(folder_path):
+        print(f"⚠️ Warning: Directory not found {folder_path}")
+        return [], []
+
+    file_list = [
+        f for f in os.listdir(folder_path) if f.endswith((".jpg", ".jpeg", ".png"))
+    ]
+    print(f"📂 Loading {len(file_list)} images from: {folder_path}...")
+
+    for filename in tqdm(file_list):
+        img_path = os.path.join(folder_path, filename)
+        # Save file path (String) to save RAM
+        images.append(img_path)
+        labels.append(label)
+
+    return images, labels
+
+
+# --- 1. LOAD DATA ---
+print("🚀 STARTING DATA AGGREGATION...")
+
+# Load Real (Label 0)
+real_paths, real_labels = load_images_from_folder(REAL_DIR, label=0)
+
+# Load Original Fake (Label 1)
+fake_paths, fake_labels = load_images_from_folder(FAKE_DIR, label=1)
+
+# Load Augmented Fake (Label 1)
+aug_paths, aug_labels = load_images_from_folder(AUGMENTED_FAKE_DIR, label=1)
+
+# --- 2. MERGE DATA ---
+X_all = np.array(real_paths + fake_paths + aug_paths)
+y_all = np.array(real_labels + fake_labels + aug_labels)
+
+print(f"\n📊 DATA STATISTICS:")
+print(f"   - Real: {len(real_paths)}")
+print(f"   - Fake (Original): {len(fake_paths)}")
+print(f"   - Fake (Augmented): {len(aug_paths)}")
+print(f"   => TOTAL: {len(X_all)} images")
+
+# --- 3. SPLIT DATA (TRAIN 80% - VAL 10% - TEST 10%) ---
+print("\n✂️ Splitting data with ratio 80/10/10...")
+
+# Step 1: Split 20% into a temporary set (Temp)
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X_all, y_all, test_size=0.2, random_state=42, stratify=y_all
+)
+
+# Step 2: Split the Temp set (each part is 10% of total) into Val and Test
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.5, random_state=42, stratify=y_temp
+)
+
+print(f"   ✅ Train set: {len(X_train)} images")
+print(f"   ✅ Val set:   {len(X_val)} images")
+print(f"   ✅ Test set:  {len(X_test)} images")
+
+# --- 4. SAVE .NPY FILES ---
+print("\n💾 Saving files to 'preprocessed_output' folder...")
+
+np.save(os.path.join(OUTPUT_DIR, "train_paths.npy"), X_train)
+np.save(os.path.join(OUTPUT_DIR, "train_labels.npy"), y_train)
+
+np.save(os.path.join(OUTPUT_DIR, "val_paths.npy"), X_val)
+np.save(os.path.join(OUTPUT_DIR, "val_labels.npy"), y_val)
+
+np.save(os.path.join(OUTPUT_DIR, "test_paths.npy"), X_test)
+np.save(os.path.join(OUTPUT_DIR, "test_labels.npy"), y_test)
+
+print("🎉 COMPLETED!")
+
+--- Cell 36 ---
+import tensorflow as tf
+from tensorflow.keras import layers, models, applications
+
+
+def build_efficientnet_b0_architecture():
+    print("🏗️ Building EfficientNet B0 architecture...")
+    tf.keras.backend.clear_session()
+
+    # ---------------------------------------------------------
+    # 1. INPUT LAYER
+    # ---------------------------------------------------------
+    # Input accepts values 0-255 (Raw pixel)
+    inputs = layers.Input(shape=(224, 224, 3))
+
+    # ---------------------------------------------------------
+    # 2. BASE MODEL (FEATURE EXTRACTOR)
+    # ---------------------------------------------------------
+    # Initialize empty shell (weights=None) to avoid Shape errors
+    base_model = applications.EfficientNetB0(
+        include_top=False,  # Exclude original classification layer (1000 ImageNet classes)
+        weights=None,  # Important: Do not auto-load weights
+        input_tensor=inputs,
+        input_shape=(224, 224, 3),
+    )
+
+    # Manual weight loading (Transfer Learning)
+    print("📥 Loading ImageNet weights...")
+    weights_url = (
+        "https://storage.googleapis.com/keras-applications/efficientnetb0_notop.h5"
+    )
+    weights_path = tf.keras.utils.get_file(
+        "efficientnetb0_notop.h5", weights_url, cache_subdir="models"
+    )
+    base_model.load_weights(weights_path)
+
+    # Freeze layers to retain learned knowledge (ImageNet features)
+    # Unfreeze only the last 50 layers for Fine-tuning
+    base_model.trainable = True
+    for layer in base_model.layers[:-50]:
+        layer.trainable = False
+
+    # ---------------------------------------------------------
+    # 3. CLASSIFICATION HEAD (OUTPUT)
+    # ---------------------------------------------------------
+    x = base_model.output
+
+    # Compress 7x7x1280 spatial dimensions into a 1x1280 vector
+    x = layers.GlobalAveragePooling2D(name="avg_pool")(x)
+
+    # Batch Normalization helps stabilize the training process
+    x = layers.BatchNormalization()(x)
+
+    # Dropout 0.5 to prevent Overfitting
+    x = layers.Dropout(0.5, name="top_dropout")(x)
+
+    # Hidden Dense layer helps the model learn more complex combinations
+    x = layers.Dense(512, activation="relu", name="hidden_dense")(x)
+    x = layers.Dropout(0.4)(x)
+
+    # Final layer: 1 neuron with Sigmoid (0 -> Real, 1 -> Fake)
+    outputs = layers.Dense(1, activation="sigmoid", name="pred_output")(x)
+
+    # Connect Input and Output
+    model = models.Model(inputs=inputs, outputs=outputs, name="EfficientNetB0_Deepfake")
+
+    return model
+
+
+# Call function to create the model
+model = build_efficientnet_b0_architecture()
+
+# View architecture summary (Parameter count)
+model.summary()
+
+--- Cell 38 ---
+import tensorflow as tf
+from tensorflow.keras import layers, models, applications, optimizers
+import numpy as np
+import os
+import matplotlib.pyplot as plt
+import cv2
+import gc
+
+# ================= CONFIGURATION =================
+DATA_DIR = "preprocessed_output"
+IMG_SHAPE = (224, 224, 3)
+BATCH_SIZE = 8  # Keep low to be RAM safe
+EPOCHS = 20
+
+print(f"🚀 RETRAINING CAMPAIGN: EFFICIENTNET B0 (INPUT 0-255)")
+
+
+# ================= 1. LOAD DATA =================
+def load_data():
+    try:
+        print("⏳ Loading data paths...")
+        X_train = np.load(os.path.join(DATA_DIR, "train_paths.npy"), allow_pickle=True)
+        y_train = np.load(os.path.join(DATA_DIR, "train_labels.npy"), allow_pickle=True)
+        X_val = np.load(os.path.join(DATA_DIR, "val_paths.npy"), allow_pickle=True)
+        y_val = np.load(os.path.join(DATA_DIR, "val_labels.npy"), allow_pickle=True)
+        return (X_train, y_train), (X_val, y_val)
+    except Exception as e:
+        print(f"❌ Error loading data: {e}")
+        exit()
+
+
+(X_train, y_train), (X_val, y_val) = load_data()
+
+
+# --- MOST IMPORTANT FIX HERE ---
+# Only Resize and Color Conversion. DO NOT divide by 255, DO NOT subtract Mean/Std.
+def process_path(file_path, label):
+    def _load_numpy_image(path):
+        path = path.decode("utf-8") if isinstance(path, bytes) else path
+        try:
+            # 1. Read image
+            img = cv2.imread(path)
+            if img is None:
+                return np.zeros((224, 224, 3), dtype=np.float32)
+
+            # 2. Standard Resize 224x224
+            img = cv2.resize(img, (224, 224))
+
+            # 3. Convert to RGB
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+            # 4. Keep values 0-255, just cast to float for Model calculation
+            # EfficientNet expects raw inputs [0-255] and handles normalization internally
+            img = img.astype(np.float32)
+
+            return img
+        except:
+            return np.zeros((224, 224, 3), dtype=np.float32)
+
+    image = tf.numpy_function(_load_numpy_image, [file_path], tf.float32)
+    image.set_shape((224, 224, 3))
+    return image, label
+
+
+# Augmentation (Kept as is)
+data_augmentation = tf.keras.Sequential(
+    [
+        layers.RandomFlip("horizontal"),
+        layers.RandomRotation(0.1),
+        layers.RandomZoom(0.1),
+        layers.RandomContrast(0.1),
+    ]
+)
+
+
+def create_dataset(paths, labels, is_training=False):
+    dataset = tf.data.Dataset.from_tensor_slices((paths, labels))
+    if is_training:
+        dataset = dataset.shuffle(len(paths))
+        dataset = dataset.map(process_path, num_parallel_calls=tf.data.AUTOTUNE)
+        dataset = dataset.map(
+            lambda x, y: (data_augmentation(x, training=True), y),
+            num_parallel_calls=tf.data.AUTOTUNE,
+        )
+    else:
+        dataset = dataset.map(process_path, num_parallel_calls=tf.data.AUTOTUNE)
+
+    dataset = dataset.batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+    return dataset
+
+
+print("⏳ Creating TensorFlow Datasets...")
+train_dataset = create_dataset(X_train, y_train, is_training=True)
+val_dataset = create_dataset(X_val, y_val, is_training=False)
+
+
+# ================= 2. BUILD MODEL (MANUAL WEIGHTS - NO ERROR) =================
+def build_model_fixed():
+    print("🏗️ Initializing EfficientNetB0 (Input 0-255)...")
+    tf.keras.backend.clear_session()
+
+    # Create model shell (It already has internal Rescaling 1/255 layer)
+    base_model = applications.EfficientNetB0(
+        include_top=False, weights=None, input_shape=(224, 224, 3)
+    )
+
+    # Load weights manually (to avoid Shape mismatch error)
+    print("📥 Loading weights...")
+    weights_url = (
+        "https://storage.googleapis.com/keras-applications/efficientnetb0_notop.h5"
+    )
+    weights_path = tf.keras.utils.get_file(
+        "efficientnetb0_notop.h5", weights_url, cache_subdir="models"
+    )
+    base_model.load_weights(weights_path)
+
+    # Unfreeze training
+    base_model.trainable = True
+    # Freeze early layers, only train the last 50 layers
+    for layer in base_model.layers[:-50]:
+        layer.trainable = False
+
+    x = base_model.output
+    x = layers.GlobalAveragePooling2D()(x)
+    x = layers.BatchNormalization()(x)
+    x = layers.Dropout(0.5)(x)
+    x = layers.Dense(512, activation="relu")(x)
+    x = layers.Dropout(0.4)(x)
+    outputs = layers.Dense(1, activation="sigmoid")(x)
+
+    model = models.Model(
+        inputs=base_model.input, outputs=outputs, name="Deepfake_EfficientNet_FixRaw"
+    )
+    return model
+
+
+model = build_model_fixed()
+
+# ================= 3. TRAINING =================
+lr_schedule = tf.keras.optimizers.schedules.CosineDecay(
+    initial_learning_rate=1e-4,
+    decay_steps=EPOCHS * (len(X_train) // BATCH_SIZE),
+    alpha=0.01,
+)
+
+model.compile(
+    optimizer=optimizers.Adam(learning_rate=lr_schedule),
+    loss="binary_crossentropy",
+    metrics=["accuracy"],
+)
+
+callbacks = [
+    tf.keras.callbacks.ModelCheckpoint(
+        "best_deepfake_model_fixed.keras",
+        save_best_only=True,
+        monitor="val_accuracy",
+        mode="max",
+    ),
+    tf.keras.callbacks.EarlyStopping(
+        patience=5, restore_best_weights=True, monitor="val_loss"
+    ),
+]
+
+print("\n🔥 STARTING TRAINING (OPTIMIZED INPUT 0-255)...")
+history = model.fit(
+    train_dataset, epochs=EPOCHS, validation_data=val_dataset, callbacks=callbacks
+)
+
+# Plot results
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.plot(history.history["accuracy"], label="Train Acc")
+plt.plot(history.history["val_accuracy"], label="Val Acc")
+plt.title("Accuracy")
+plt.legend()
+plt.subplot(1, 2, 2)
+plt.plot(history.history["loss"], label="Train Loss")
+plt.plot(history.history["val_loss"], label="Val Loss")
+plt.title("Loss")
+plt.legend()
+plt.show()
+
+--- Cell 40 ---
+import numpy as np
+import matplotlib.pyplot as plt
+import cv2
+import os
+import random
+
+# ================= CONFIGURATION =================
+DATA_DIR = "preprocessed_output"  # Folder containing .npy files
+
+# ================= LOAD DATA =================
+print("⏳ Loading .npy files...")
+
+try:
+    # Load paths and labels
+    train_paths = np.load(os.path.join(DATA_DIR, "train_paths.npy"), allow_pickle=True)
+    train_labels = np.load(
+        os.path.join(DATA_DIR, "train_labels.npy"), allow_pickle=True
+    )
+    print(f"✅ Loaded {len(train_paths)} images successfully.")
+except Exception as e:
+    print(f"❌ Error loading data: {e}")
+    exit()
+
+# ================= SELECT SAMPLES =================
+# Find indices for Real (0) and Fake (1)
+real_indices = np.where(train_labels == 0)[0]
+fake_indices = np.where(train_labels == 1)[0]
+
+# Pick 5 random images from each class
+samples_real = np.random.choice(real_indices, 5, replace=False)
+samples_fake = np.random.choice(fake_indices, 5, replace=False)
+
+# ================= PLOT IMAGES =================
+plt.figure(figsize=(15, 6))
+plt.suptitle("Dataset Samples Preview (Top: REAL | Bottom: FAKE)", fontsize=16)
+
+# 1. Plot REAL Images
+for i, idx in enumerate(samples_real):
+    path = train_paths[idx]
+
+    # Read image
+    img = cv2.imread(path)
+    if img is not None:
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)  # Convert BGR to RGB
+
+        plt.subplot(2, 5, i + 1)  # Row 1
+        plt.imshow(img)
+        plt.title(f"REAL\n{os.path.basename(path)}", fontsize=8)
+        plt.axis("off")
+
+# 2. Plot FAKE Images
+for i, idx in enumerate(samples_fake):
+    path = train_paths[idx]
+
+    # Read image
+    img = cv2.imread(path)
+    if img is not None:
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)  # Convert BGR to RGB
+
+        plt.subplot(2, 5, i + 6)  # Row 2 (Index starts from 6)
+        plt.imshow(img)
+        plt.title(f"FAKE\n{os.path.basename(path)}", fontsize=8)
+        plt.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+--- Cell 42 ---
+import matplotlib.pyplot as plt
+import pandas as pd
+import re
+
+# ================= 1. RAW TRAINING LOG DATA =================
+# (Paste your log output here)
+log_data = """
+Epoch 1/20 - accuracy: 0.7638 - loss: 0.5597 - val_accuracy: 0.8511 - val_loss: 0.3226
+Epoch 2/20 - accuracy: 0.8346 - loss: 0.3795 - val_accuracy: 0.9039 - val_loss: 0.2024
+Epoch 3/20 - accuracy: 0.8629 - loss: 0.3068 - val_accuracy: 0.9141 - val_loss: 0.1855
+Epoch 4/20 - accuracy: 0.8813 - loss: 0.2624 - val_accuracy: 0.9194 - val_loss: 0.1643
+Epoch 5/20 - accuracy: 0.8936 - loss: 0.2364 - val_accuracy: 0.9238 - val_loss: 0.1534
+Epoch 6/20 - accuracy: 0.9059 - loss: 0.2111 - val_accuracy: 0.9247 - val_loss: 0.1487
+Epoch 7/20 - accuracy: 0.9113 - loss: 0.1926 - val_accuracy: 0.9384 - val_loss: 0.1308
+Epoch 8/20 - accuracy: 0.9196 - loss: 0.1793 - val_accuracy: 0.9412 - val_loss: 0.1158
+Epoch 9/20 - accuracy: 0.9252 - loss: 0.1622 - val_accuracy: 0.9361 - val_loss: 0.1277
+Epoch 10/20 - accuracy: 0.9278 - loss: 0.1573 - val_accuracy: 0.9370 - val_loss: 0.1224
+Epoch 11/20 - accuracy: 0.9288 - loss: 0.1492 - val_accuracy: 0.9399 - val_loss: 0.1168
+Epoch 12/20 - accuracy: 0.9327 - loss: 0.1422 - val_accuracy: 0.9403 - val_loss: 0.1173
+Epoch 13/20 - accuracy: 0.9366 - loss: 0.1342 - val_accuracy: 0.9426 - val_loss: 0.1140
+Epoch 14/20 - accuracy: 0.9399 - loss: 0.1271 - val_accuracy: 0.9412 - val_loss: 0.1177
+Epoch 15/20 - accuracy: 0.9398 - loss: 0.1267 - val_accuracy: 0.9423 - val_loss: 0.1148
+Epoch 16/20 - accuracy: 0.9412 - loss: 0.1245 - val_accuracy: 0.9444 - val_loss: 0.1106
+Epoch 17/20 - accuracy: 0.9427 - loss: 0.1192 - val_accuracy: 0.9437 - val_loss: 0.1111
+Epoch 18/20 - accuracy: 0.9440 - loss: 0.1177 - val_accuracy: 0.9438 - val_loss: 0.1114
+Epoch 19/20 - accuracy: 0.9409 - loss: 0.1206 - val_accuracy: 0.9423 - val_loss: 0.1125
+Epoch 20/20 - accuracy: 0.9429 - loss: 0.1178 - val_accuracy: 0.9431 - val_loss: 0.1116
+"""
+
+# ================= 2. PARSE DATA =================
+epochs = []
+acc = []
+loss = []
+val_acc = []
+val_loss = []
+
+# Use Regex to extract numbers from each line
+for line in log_data.strip().split("\n"):
+    match = re.search(
+        r"Epoch (\d+).*accuracy: ([\d.]+).*loss: ([\d.]+).*val_accuracy: ([\d.]+).*val_loss: ([\d.]+)",
+        line,
+    )
+    if match:
+        epochs.append(int(match.group(1)))
+        acc.append(float(match.group(2)))
+        loss.append(float(match.group(3)))
+        val_acc.append(float(match.group(4)))
+        val_loss.append(float(match.group(5)))
+
+# Create a DataFrame for easier handling
+df = pd.DataFrame(
+    {
+        "Epoch": epochs,
+        "Train Accuracy": acc,
+        "Train Loss": loss,
+        "Val Accuracy": val_acc,
+        "Val Loss": val_loss,
+    }
+)
+
+# ================= 3. PLOT RESULTS =================
+plt.figure(figsize=(14, 6))
+
+# Plot 1: Accuracy
+plt.subplot(1, 2, 1)
+plt.plot(
+    df["Epoch"], df["Train Accuracy"], label="Train Accuracy", marker="o", color="blue"
+)
+plt.plot(
+    df["Epoch"],
+    df["Val Accuracy"],
+    label="Validation Accuracy",
+    marker="o",
+    color="orange",
+)
+plt.title("Training vs. Validation Accuracy")
+plt.xlabel("Epoch")
+plt.ylabel("Accuracy")
+plt.legend()
+plt.grid(True, linestyle="--", alpha=0.7)
+
+# Plot 2: Loss
+plt.subplot(1, 2, 2)
+plt.plot(df["Epoch"], df["Train Loss"], label="Train Loss", marker="o", color="blue")
+plt.plot(df["Epoch"], df["Val Loss"], label="Validation Loss", marker="o", color="red")
+plt.title("Training vs. Validation Loss")
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.legend()
+plt.grid(True, linestyle="--", alpha=0.7)
+
+plt.tight_layout()
+plt.savefig("training_results_chart.png")  # Save chart to file
+plt.show()
+
+# ================= 4. PRINT STATISTICS =================
+print("-" * 40)
+print("📊 TRAINING PERFORMANCE SUMMARY")
+print("-" * 40)
+
+# Find Best Epoch based on Validation Accuracy
+best_acc_idx = df["Val Accuracy"].idxmax()
+best_epoch_acc = df.loc[best_acc_idx, "Epoch"]
+best_val_acc = df.loc[best_acc_idx, "Val Accuracy"]
+
+# Find Best Epoch based on Validation Loss
+best_loss_idx = df["Val Loss"].idxmin()
+best_epoch_loss = df.loc[best_loss_idx, "Epoch"]
+best_val_loss = df.loc[best_loss_idx, "Val Loss"]
+
+print(f"🏆 Best Validation Accuracy: {best_val_acc*100:.2f}% (Epoch {best_epoch_acc})")
+print(f"📉 Lowest Validation Loss:   {best_val_loss:.4f}  (Epoch {best_epoch_loss})")
+print("-" * 40)
+print(f"🏁 Final Epoch (20) Accuracy: {df.iloc[-1]['Val Accuracy']*100:.2f}%")
+print(f"🏁 Final Epoch (20) Loss:     {df.iloc[-1]['Val Loss']:.4f}")
+print("-" * 40)
+
+if best_epoch_acc == best_epoch_loss:
+    print(
+        f"✅ RECOMMENDED MODEL: The model from Epoch {best_epoch_acc} is the absolute best."
+    )
+else:
+    print(
+        f"⚠️ NOTE: Best Accuracy was at Epoch {best_epoch_acc}, but Lowest Loss was at Epoch {best_epoch_loss}."
+    )
+    print("   (Usually, the checkpoint with Lowest Loss is preferred for stability).")
+
+--- Cell 46 ---
+import pandas as pd
+import numpy as np
+
+# 1. Data are extracted manually from your 20 epoch output
+history_data = {
+    "Epoch": list(range(1, 21)),
+    "accuracy": [
+        0.6233,
+        0.6944,
+        0.7129,
+        0.7210,
+        0.7322,
+        0.7344,
+        0.7363,
+        0.7387,
+        0.7457,
+        0.7439,
+        0.7494,
+        0.7507,
+        0.7518,
+        0.7539,
+        0.7536,
+        0.7552,
+        0.7554,
+        0.7564,
+        0.7604,
+        0.7585,
+    ],
+    "auc": [
+        0.6697,
+        0.7675,
+        0.7895,
+        0.8004,
+        0.8108,
+        0.8134,
+        0.8172,
+        0.8197,
+        0.8244,
+        0.8244,
+        0.8284,
+        0.8300,
+        0.8321,
+        0.8326,
+        0.8337,
+        0.8332,
+        0.8346,
+        0.8369,
+        0.8367,
+        0.8371,
+    ],
+    "loss": [
+        0.6477,
+        0.5733,
+        0.5476,
+        0.5321,
+        0.5180,
+        0.5117,
+        0.5046,
+        0.4990,
+        0.4922,
+        0.4903,
+        0.4839,
+        0.4798,
+        0.4756,
+        0.4738,
+        0.4715,
+        0.4714,
+        0.4672,
+        0.4648,
+        0.4634,
+        0.4626,
+    ],
+    "val_accuracy": [
+        0.6828,
+        0.7177,
+        0.6966,
+        0.7139,
+        0.7428,
+        0.7443,
+        0.7249,
+        0.7249,
+        0.7337,
+        0.7428,
+        0.7386,
+        0.7407,
+        0.7454,
+        0.7466,
+        0.7452,
+        0.7458,
+        0.7443,
+        0.7501,
+        0.7464,
+        0.7477,
+    ],
+    "val_auc": [
+        0.7617,
+        0.7867,
+        0.7967,
+        0.8014,
+        0.8038,
+        0.8089,
+        0.8109,
+        0.8071,
+        0.8132,
+        0.8139,
+        0.8142,
+        0.8146,
+        0.8193,
+        0.8154,
+        0.8166,
+        0.8178,
+        0.8177,
+        0.8142,
+        0.8160,
+        0.8177,
+    ],
+    "val_loss": [
+        0.5848,
+        0.5539,
+        0.5421,
+        0.5287,
+        0.5269,
+        0.5102,
+        0.5109,
+        0.5079,
+        0.4978,
+        0.4962,
+        0.4920,
+        0.4909,
+        0.4870,
+        0.4892,
+        0.4849,
+        0.4854,
+        0.4825,
+        0.4860,
+        0.4829,
+        0.4793,
+    ],
+}
+
+# 2. Convert data to Pandas DataFrame
+df = pd.DataFrame(history_data)
+df = df.set_index("Epoch")  # Set Epoch as index
+
+# 3. Calculate overall statistics
+# Finding index (epoch) of best metrics
+best_val_loss_epoch = df["val_loss"].idxmin()
+best_val_auc_epoch = df["val_auc"].idxmax()
+best_val_acc_epoch = df["val_accuracy"].idxmax()
+
+# Get best values
+best_val_loss = df["val_loss"].min()
+best_val_auc = df["val_auc"].max()
+best_val_acc = df["val_accuracy"].max()
+
+# Get values at the final epoch (Epoch 20)
+final_epoch_data = df.loc[20]
+generalization_gap_auc = final_epoch_data["auc"] - final_epoch_data["val_auc"]
+generalization_gap_acc = final_epoch_data["accuracy"] - final_epoch_data["val_accuracy"]
+
+# 4. Create Statistics Table (as DataFrame)
+summary_data = {
+    "Index": [
+        "Best Epoch (by Val Loss)",
+        "Best Val Loss  (Lowest)",
+        "Best Val AUC  (Highest)",
+        "Best Val Accuracy  (Highest)",
+        "Acc Gap (Train - Val) at Epoch 20",
+        "AUC Gap (Train - Val) at Epoch 20",
+    ],
+    "Value": [
+        f"Epoch {best_val_loss_epoch}",
+        f"{best_val_loss:.4f}",
+        f"{best_val_auc:.4f} (at Epoch {best_val_auc_epoch})",
+        f"{best_val_acc:.4f} (at Epoch {best_val_acc_epoch})",
+        f"{generalization_gap_acc:.4f} (or {generalization_gap_acc*100:.2f}%)",
+        f"{generalization_gap_auc:.4f} (hay {generalization_gap_auc*100:.2f}%)",
+    ],
+}
+
+summary_df = pd.DataFrame(summary_data)
+
+# 5. Print Statistics Table
+print("===============================================================")
+print("             OVERALL TRAINING PROCESS SUMMARY")
+print("===============================================================")
+# Use to_string to print the table nicely without index
+print(summary_df.to_string(index=False))
+print("===============================================================")
+
+--- Cell 48 ---
+import tensorflow as tf
+import numpy as np
+import os
+import matplotlib.pyplot as plt
+from sklearn.metrics import classification_report, confusion_matrix
+import seaborn as sns
+
+# --- CONFIGURATION ---
+DATA_DIR = "preprocessed_output"
+MODEL_PATH = "best_deepfake_model_fixed.keras"  # Load the best saved model
+BATCH_SIZE = 16
+
+print("🚀 EVALUATING ON TEST SET (UNSEEN DATA)...")
+
+# 1. Load Test Data
+try:
+    X_test_paths = np.load(os.path.join(DATA_DIR, "test_paths.npy"), allow_pickle=True)
+    y_test_labels = np.load(
+        os.path.join(DATA_DIR, "test_labels.npy"), allow_pickle=True
+    )
+    print(f"✅ Loaded {len(X_test_paths)} Test images.")
+except Exception as e:
+    print(f"❌ Error loading Test data: {e}")
+    exit()
+
+
+# 2. Image Processing Function (Must match training preprocessing)
+def process_path(file_path):
+    # Read image
+    img = tf.io.read_file(file_path)
+    img = tf.image.decode_jpeg(img, channels=3)
+    # Resize
+    img = tf.image.resize(img, (224, 224))
+    # Cast to float32 (Input remains 0-255)
+    img = tf.cast(img, tf.float32)
+    return img
+
+
+# Create Dataset
+test_dataset = tf.data.Dataset.from_tensor_slices(X_test_paths)
+test_dataset = test_dataset.map(process_path, num_parallel_calls=tf.data.AUTOTUNE)
+test_dataset = test_dataset.batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+
+# 3. Load Model
+print("⏳ Loading best model...")
+model = tf.keras.models.load_model(MODEL_PATH)
+
+# 4. Run Predictions
+print("🔮 Running predictions...")
+predictions = model.predict(test_dataset, verbose=1)
+
+# Convert probabilities to binary labels (0 or 1) with threshold 0.5
+y_pred = (predictions > 0.5).astype(int).flatten()
+y_true = y_test_labels.astype(int)
+
+# 5. Classification Report
+print("\n📊 DETAILED CLASSIFICATION REPORT:")
+print(classification_report(y_true, y_pred, target_names=["REAL (0)", "FAKE (1)"]))
+
+# 6. Plot Confusion Matrix
+cm = confusion_matrix(y_true, y_pred)
+plt.figure(figsize=(6, 5))
+sns.heatmap(
+    cm,
+    annot=True,
+    fmt="d",
+    cmap="Blues",
+    xticklabels=["REAL", "FAKE"],
+    yticklabels=["REAL", "FAKE"],
+)
+plt.xlabel("Predicted Label")
+plt.ylabel("Actual Label")
+plt.title("Confusion Matrix (Test Set)")
+plt.show()

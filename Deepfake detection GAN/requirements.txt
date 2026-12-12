@@ -1,0 +1,8 @@
+tensorflow
+mtcnn
+opencv-python
+tqdm
+scikit-learn
+seaborn
+matplotlib
+numpy

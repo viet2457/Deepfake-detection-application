@@ -1,0 +1,32 @@
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Node dependencies & builds
+node_modules/
+dist/
+
+# Deepfake datasets & large generated outputs (excluded to fit GitHub limits)
+FF++/
+archive/
+dataset/
+dataset_*/
+preprocessed_output/
+processed_dataset_mtcnn/
+output/
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.zip
+*.7z
+*.tar.gz
+
+# OS & temp files
+*.tmp
+.DS_Store
+Thumbs.db
